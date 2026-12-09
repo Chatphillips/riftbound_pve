@@ -68,6 +68,20 @@ function showScreen(name) {
 // ----------------------------------------------------------------------------
 // 3. rendering the board
 // ----------------------------------------------------------------------------
+
+// Battlefield cards are landscape, but the card API stores every image in
+// portrait orientation (rotated 90°). rotImg() draws such an image turned
+// upright inside a w×h box; see .rot in style.css for the transform.
+function rotImg(src, w, h, cls = '') {
+  return el('div', { class: `rot ${cls}`, style: `width:${w}px;height:${h}px` },
+    el('img', { src, alt: '', loading: 'lazy', style: `width:${h}px` }));
+}
+// Picks the right <img> for a card: rotated for battlefields, plain otherwise.
+function cardArt(card, w, h, cls = '') {
+  if (!card.image) return null;
+  if (card.type === 'battlefield') return rotImg(card.image, w, h, cls);
+  return el('img', { class: cls, src: card.image, alt: '', loading: 'lazy', style: `width:${w}px` });
+}
 function domainClass(domains) { return (domains && domains[0]) || 'any'; }
 
 function unitNode(o) {
@@ -125,10 +139,10 @@ function renderBoard() {
   for (const bf of g.battlefields) {
     const cls = `zone bf ${bf.controller !== null ? 'controlled-' + (bf.controller === g.human ? 0 : 1) : ''} ${bf.contested_by !== null ? 'contested' : ''}`;
     const art = bf.image
-      ? el('img', { class: 'bfart', src: bf.image, alt: '', loading: 'lazy' })
+      ? rotImg(bf.image, 110, 79, 'bfart')
       : el('div', { class: 'bfart noart' }, '⚑');
     const z = el('div', { class: cls, 'data-bf': bf.id },
-      el('div', { class: 'bfhead', 'data-card': bf.card_id, 'data-img': bf.image || '', onclick: () => showCard(bf.card_id) },
+      el('div', { class: 'bfhead', 'data-card': bf.card_id, 'data-img': bf.image || '', 'data-landscape': '1', onclick: () => showCard(bf.card_id) },
         art,
         el('div', {},
           el('h3', {}, bf.name, bf.controller !== null ? ` — ${g.players[bf.controller].name}` : '', bf.facedown ? ' 🂠' : ''),
@@ -173,8 +187,9 @@ async function showCard(cardId) {
   try {
     const c = await api(`/api/cards/${encodeURIComponent(cardId)}`);
     const body = $('#card-dialog-body'); body.innerHTML = '';
-    body.append(el('h3', {}, c.name, ' ', el('span', { class: 'muted' }, c.cost + (c.might !== null ? ` · ${c.might}M` : ''))));
-    if (c.image) body.append(el('img', { class: 'cardimg', src: c.image, alt: '' }));
+    const hasCost = ['unit', 'spell', 'gear'].includes(c.type);
+    body.append(el('h3', {}, c.name, ' ', el('span', { class: 'muted' }, (hasCost ? c.cost : c.type) + (c.might !== null ? ` · ${c.might}M` : ''))));
+    if (c.image) body.append(c.type === 'battlefield' ? rotImg(c.image, 330, 236, 'cardimg') : el('img', { class: 'cardimg', src: c.image, alt: '' }));
     body.append(el('p', { style: 'white-space:pre-line' }, c.text || '(no text)'));
     if (c.manual && c.manual.length) body.append(el('p', { class: 'problems' }, 'App cannot run automatically: ' + c.manual.join(' / ')));
     $('#card-dialog').showModal();
@@ -257,7 +272,7 @@ const PROMPTS = {
     const confirm = el('button', { class: 'primary', disabled: p.min > 0 ? '' : null, onclick: () => sendAnswer([...chosen]) }, p.max === 1 ? 'Choose' : `Confirm (${p.min}-${p.max})`);
     for (const o of p.options) {
       const label = o.name !== undefined ? `${o.name}${o.might !== undefined ? ` (${o.might}M)` : ''}${o.controller !== undefined ? (o.controller === state.game.human ? ' – yours' : ' – enemy') : ''}` : String(o.id);
-      const b = el('button', { class: 'opt', 'data-card': o.card_id || '', 'data-img': o.image || '', onclick: () => {
+      const b = el('button', { class: 'opt', 'data-card': o.card_id || '', 'data-img': o.image || '', 'data-landscape': o.contested_by !== undefined ? '1' : null, onclick: () => {
         if (p.max === 1) { sendAnswer([o.id]); return; }
         if (chosen.has(o.id)) chosen.delete(o.id); else if (chosen.size < p.max) chosen.add(o.id);
         b.classList.toggle('chosen', chosen.has(o.id));
@@ -393,8 +408,8 @@ async function recognizeText(text) {
   if (!matches.length) { box.append(el('div', { class: 'muted small' }, 'No match. Try the collector number.')); return; }
   for (const m of matches) {
     const c = m.card;
-    box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', onclick: () => closePicker(c.id) },
-      el('span', {}, c.image ? el('img', { class: 'thumb', src: c.image, alt: '', loading: 'lazy' }) : '', `${c.name} `, el('span', { class: 'muted' }, c.cost + (c.might !== null && c.might !== undefined ? ` ${c.might}M` : ''))),
+    box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', 'data-landscape': c.type === 'battlefield' ? '1' : null, onclick: () => closePicker(c.id) },
+      el('span', { class: 'withthumb' }, cardArt(c, c.type === 'battlefield' ? 31 : 22, c.type === 'battlefield' ? 22 : 31, 'thumb') || '', `${c.name} `, el('span', { class: 'muted' }, c.cost + (c.might !== null && c.might !== undefined ? ` ${c.might}M` : ''))),
       el('span', { class: 'score' }, `${c.number || c.id} · ${Math.round(m.score)}% ${m.how}`)));
   }
 }
@@ -600,9 +615,14 @@ const preview = {
     this.current = target;
     const img = target.dataset.img;
     this.box.innerHTML = '';
-    if (img) {
+    if (img && target.dataset.landscape) {
+      this.box.append(rotImg(img, 364, 260));
+      this.box.classList.add('landscape');
+    } else if (img) {
       this.box.append(el('img', { src: img, alt: '' }));
+      this.box.classList.remove('landscape');
     } else {
+      this.box.classList.remove('landscape');
       let c = this.cache[id];
       if (!c) { try { c = this.cache[id] = await api(`/api/cards/${encodeURIComponent(id)}`); } catch (e) { return; } }
       if (this.current !== target) return;
@@ -614,7 +634,8 @@ const preview = {
     if (ev) this.place(ev.clientX, ev.clientY);
   },
   place(x, y, touch = false) {
-    const w = 260, h = 364, pad = 16;
+    const landscape = this.box.classList.contains('landscape');
+    const w = landscape ? 364 : 260, h = landscape ? 260 : 364, pad = 16;
     let left = x + pad, top = y + pad;
     if (left + w > window.innerWidth) left = x - w - pad;
     if (top + h > window.innerHeight) top = Math.max(4, window.innerHeight - h - 4);
@@ -679,8 +700,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     t = setTimeout(async () => {
       const { cards } = await api(`/api/cards?q=${encodeURIComponent(ev.target.value)}`);
       const box = $('#card-results'); box.innerHTML = '';
-      for (const c of cards) box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', onclick: () => showCard(c.id) },
-        el('span', {}, c.image ? el('img', { class: 'thumb', src: c.image, alt: '', loading: 'lazy' }) : '', `${c.name} `, el('span', { class: 'muted' }, `${c.cost}${c.might !== null ? ` ${c.might}M` : ''} · ${c.type}`)),
+      for (const c of cards) box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', 'data-landscape': c.type === 'battlefield' ? '1' : null, onclick: () => showCard(c.id) },
+        el('span', { class: 'withthumb' }, cardArt(c, c.type === 'battlefield' ? 31 : 22, c.type === 'battlefield' ? 22 : 31, 'thumb') || '', `${c.name} `, el('span', { class: 'muted' }, `${c.cost}${c.might !== null ? ` ${c.might}M` : ''} · ${c.type}`)),
         el('span', { class: 'score' }, (c.id) + (c.ai_playable ? '' : ' · manual'))));
     }, 200);
   });

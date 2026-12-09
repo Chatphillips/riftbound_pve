@@ -46,9 +46,15 @@ button.danger { background: var(--danger); }
 .bf .bftext { font-size: .75rem; color: var(--muted); margin-bottom: .3rem; }
 .bfhead { display: flex; gap: .5rem; align-items: flex-start; cursor: pointer; margin-bottom: .3rem; }
 .bfhead h3 { margin: 0 0 .15rem; color: var(--text); }
-.bfart { width: 54px; height: 76px; object-fit: cover; object-position: top; border-radius: 4px; flex: none; border: 1px solid var(--line); }
-.bfart.noart { display: flex; align-items: center; justify-content: center; color: var(--muted); background: #262a33; }
-.thumb { width: 22px; height: 31px; object-fit: cover; object-position: top; border-radius: 2px; vertical-align: middle; margin-right: .4rem; }
+.bfart { border-radius: 4px; flex: none; border: 1px solid var(--line); }
+.bfart.noart { width: 110px; height: 79px; display: flex; align-items: center; justify-content: center; color: var(--muted); background: #262a33; }
+.thumb { border-radius: 2px; vertical-align: middle; margin-right: .4rem; }
+.withthumb { display: inline-flex; align-items: center; gap: .1rem; }
+/* A portrait-stored image shown turned 90° clockwise inside a landscape box.
+   The <img> is sized so its width equals the box height; rotating around the
+   top-left corner and shifting it up by its own height lands it in the box. */
+.rot { position: relative; overflow: hidden; display: inline-block; flex: none; }
+.rot img { position: absolute; left: 0; top: 0; height: auto; transform-origin: top left; transform: rotate(90deg) translateY(-100%); display: block; }
 .bf .drop { position: absolute; right: .4rem; top: .3rem; }
 .units { display: flex; flex-wrap: wrap; gap: .3rem; }
 .unit { position: relative; background: #2a2f3a; border: 1px solid var(--line); border-radius: 6px; padding: .3rem .5rem; min-width: 96px; font-size: .85rem; cursor: pointer; }
@@ -88,9 +94,12 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; margin: .4rem 0; }
 .keypad button { padding: .7rem; font-size: 1.1rem; }
 #picker-video { width: 100%; border-radius: 8px; margin: .4rem 0; }
-.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4rem 0; }
+img.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4rem 0; }
+.rot.cardimg { display: block; border-radius: 8px; margin: .4rem 0; }
 
 /* ---- floating card preview ---- */
 #card-preview { position: fixed; z-index: 1000; width: 260px; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.6); overflow: hidden; }
 #card-preview img { display: block; width: 100%; height: auto; }
 #card-preview .ptext { padding: .6rem .7rem; font-size: .85rem; }
+#card-preview.landscape { width: 364px; }
+#card-preview .rot { display: block; }
