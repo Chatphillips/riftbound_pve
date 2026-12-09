@@ -1,0 +1,86 @@
+/* Riftbound PvE – plain CSS, no framework. Mobile first: the table is a phone. */
+:root {
+  --bg: #15171c; --panel: #1f2229; --line: #30343d; --text: #e8e8ea; --muted: #9a9fab;
+  --accent: #e0a537; --danger: #d9534f; --ok: #5cb85c; --mine: #3b7dd8; --theirs: #c0392b;
+  --fury: #d9534f; --calm: #2ecc71; --mind: #3498db; --body: #e67e22; --chaos: #9b59b6; --order: #f1c40f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; align-items: center; justify-content: space-between; padding: .5rem 1rem; border-bottom: 1px solid var(--line); }
+h1 { font-size: 1.2rem; margin: 0; } h2 { font-size: 1.1rem; margin: 0 0 .5rem; } h3 { font-size: 1rem; margin: .8rem 0 .3rem; }
+.muted { color: var(--muted); } .small { font-size: .85rem; }
+nav button { margin-left: .3rem; }
+section { padding: .8rem; }
+.cols { display: grid; gap: .8rem; grid-template-columns: 1fr; }
+@media (min-width: 900px) { .cols { grid-template-columns: 1fr 1fr; } }
+.card-box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .8rem; }
+label { display: block; margin: .4rem 0; } label input, label select { margin-left: .4rem; }
+label.check input { margin-left: 0; margin-right: .4rem; }
+input, select, textarea, button { font: inherit; color: var(--text); background: #262a33; border: 1px solid var(--line); border-radius: 6px; padding: .4rem .6rem; }
+textarea { width: 100%; }
+button { cursor: pointer; } button:hover { border-color: var(--accent); } button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); color: #111; font-weight: 600; } button.big { padding: .7rem 1.2rem; font-size: 1.05rem; width: 100%; margin-top: .5rem; }
+button.danger { background: var(--danger); }
+.row { display: flex; gap: .4rem; align-items: center; margin: .4rem 0; } .row.wrap { flex-wrap: wrap; }
+.problems { color: var(--danger); font-size: .9rem; white-space: pre-line; }
+.problems.ok { color: var(--ok); }
+.list { display: flex; flex-direction: column; gap: .3rem; }
+.list .item { display: flex; justify-content: space-between; gap: .5rem; padding: .4rem .6rem; background: #262a33; border-radius: 6px; cursor: pointer; }
+.list .item:hover { outline: 1px solid var(--accent); }
+.list .item .score { color: var(--muted); font-size: .85rem; }
+
+/* ---- board ---- */
+#scoreboard { justify-content: space-between; flex-wrap: wrap; }
+#scoreboard .score { background: var(--panel); border-radius: 8px; padding: .4rem .8rem; border: 1px solid var(--line); }
+#scoreboard .score.active { border-color: var(--accent); }
+.points { font-size: 1.4rem; font-weight: 700; color: var(--accent); }
+.board { display: flex; flex-direction: column; gap: .5rem; margin: .5rem 0; }
+.zone { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .5rem; min-height: 70px; }
+.zone h3 { margin: 0 0 .3rem; font-size: .9rem; color: var(--muted); }
+.zone.mine { border-color: var(--mine); } #ai-base { border-color: var(--theirs); }
+.bfs { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.bf { position: relative; }
+.bf.controlled-0 { border-color: var(--mine); box-shadow: inset 0 0 0 2px var(--mine); }
+.bf.controlled-1 { border-color: var(--theirs); box-shadow: inset 0 0 0 2px var(--theirs); }
+.bf.contested { outline: 2px dashed var(--accent); }
+.bf .bftext { font-size: .75rem; color: var(--muted); margin-bottom: .3rem; }
+.bf .drop { position: absolute; right: .4rem; top: .3rem; }
+.units { display: flex; flex-wrap: wrap; gap: .3rem; }
+.unit { position: relative; background: #2a2f3a; border: 1px solid var(--line); border-radius: 6px; padding: .3rem .5rem; min-width: 96px; font-size: .85rem; cursor: pointer; }
+.unit.mine { border-left: 4px solid var(--mine); } .unit.theirs { border-left: 4px solid var(--theirs); }
+.unit.exhausted { opacity: .55; transform: rotate(-4deg); }
+.unit.selected { outline: 2px solid var(--accent); }
+.unit.stunned { text-decoration: line-through; }
+.unit .m { font-weight: 700; color: var(--accent); } .unit .dmg { color: var(--danger); }
+.unit .kw { display: block; font-size: .7rem; color: var(--muted); }
+.unit.gear { border-style: dashed; }
+.runes { display: flex; gap: 3px; flex-wrap: wrap; margin-top: .3rem; }
+.rune { width: 14px; height: 14px; border-radius: 50%; border: 1px solid #000; }
+.rune.exhausted { opacity: .3; }
+.rune.fury { background: var(--fury); } .rune.calm { background: var(--calm); } .rune.mind { background: var(--mind); }
+.rune.body { background: var(--body); } .rune.chaos { background: var(--chaos); } .rune.order { background: var(--order); }
+.hand-count { font-size: .8rem; color: var(--muted); }
+
+/* ---- prompt panel ---- */
+#prompt-panel .prompt-text { font-size: 1.05rem; margin-bottom: .5rem; }
+#prompt-panel .waiting { color: var(--muted); font-style: italic; }
+.opt { display: block; width: 100%; text-align: left; margin: .25rem 0; }
+.opt.chosen { border-color: var(--accent); background: #3a3320; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
+.actions button { padding: .6rem; }
+
+/* ---- log ---- */
+.log { max-height: 260px; overflow-y: auto; font-size: .85rem; font-family: ui-monospace, monospace; }
+.log div { padding: .1rem 0; border-bottom: 1px dotted #2a2e37; }
+.log .turn { color: var(--accent); font-weight: 700; margin-top: .3rem; }
+.log .error, .log .warning { color: var(--danger); } .log .win { color: var(--ok); font-weight: 700; }
+.log .pay { color: #7fb3ff; } .log .combat_damage, .log .combat { color: #ffb37f; }
+.manual button { font-size: .85rem; }
+
+/* ---- dialogs ---- */
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; max-width: 480px; width: 95vw; }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; margin: .4rem 0; }
+.keypad button { padding: .7rem; font-size: 1.1rem; }
+#picker-video { width: 100%; border-radius: 8px; margin: .4rem 0; }
+.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4rem 0; }

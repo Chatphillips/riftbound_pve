@@ -1,0 +1,618 @@
+/* Riftbound PvE front end.
+ *
+ * Plain JavaScript, no build step, no framework. If you know Python but not
+ * front-end code, read it top to bottom:
+ *
+ *   1. api()            – one helper that talks JSON to the FastAPI server
+ *   2. state            – the single object we keep on the client
+ *   3. render*()        – functions that turn `state` into HTML
+ *   4. renderPrompt()   – the heart: the server says "I need a decision of
+ *                         kind X", we show matching buttons, and send the
+ *                         answer back with POST /api/games/{id}/answer
+ *   5. the card picker  – keypad / typing / voice / camera -> a card id
+ *   6. wiring           – event listeners for the buttons in index.html
+ *
+ * The server does ALL rules work. The browser never decides anything about
+ * the game; it only displays state and collects answers.
+ */
+
+'use strict';
+
+// ----------------------------------------------------------------------------
+// 1. talking to the server
+// ----------------------------------------------------------------------------
+async function api(path, method = 'GET', body = null) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === null ? null : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { const j = await res.json(); msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail); } catch (e) { /* ignore */ }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs = {}, ...children) => {
+  // tiny helper: el('button', {class: 'x', onclick: f}, 'text') -> <button>
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) n.setAttribute(k, v);
+  }
+  for (const c of children) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return n;
+};
+
+// ----------------------------------------------------------------------------
+// 2. client state
+// ----------------------------------------------------------------------------
+const state = {
+  game: null,          // last state object from the server
+  gameId: null,
+  selected: new Set(), // object ids of units the human has tapped (for moves / manual)
+  moveMode: false,
+  lastEvent: 0,
+  pickerResolve: null, // promise resolver while the card picker dialog is open
+};
+
+function showScreen(name) {
+  for (const s of document.querySelectorAll('section')) s.hidden = s.id !== `screen-${name}`;
+  if (name === 'game') $('#nav-game').disabled = false;
+}
+
+// ----------------------------------------------------------------------------
+// 3. rendering the board
+// ----------------------------------------------------------------------------
+function domainClass(domains) { return (domains && domains[0]) || 'any'; }
+
+function unitNode(o) {
+  const mine = o.controller === state.game.human;
+  const kws = Object.entries(o.keywords || {}).map(([k, v]) => v === true ? k : `${k} ${v}`).join(', ');
+  const n = el('div', {
+    class: `unit ${mine ? 'mine' : 'theirs'} ${o.exhausted ? 'exhausted' : ''} ${o.stunned ? 'stunned' : ''}`
+      + ` ${o.type === 'gear' ? 'gear' : ''} ${state.selected.has(o.id) ? 'selected' : ''}`,
+    title: o.text || '',
+    onclick: () => onUnitClick(o),
+  },
+    el('div', {}, o.name, ' ',
+      o.type === 'unit' ? el('span', { class: 'm' }, `${o.might}M`) : '',
+      o.damage ? el('span', { class: 'dmg' }, ` -${o.damage}`) : '',
+      o.buffs ? ' ★' : ''),
+    el('span', { class: 'kw' }, [kws, o.designation ? `(${o.designation})` : ''].filter(Boolean).join(' ')));
+  return n;
+}
+
+function runesNode(player) {
+  const r = el('div', { class: 'runes' });
+  for (const rune of player.runes) r.append(el('span', { class: `rune ${domainClass(rune.domains)} ${rune.exhausted ? 'exhausted' : ''}`, title: rune.name }));
+  if (player.pool && (player.pool.energy || Object.keys(player.pool.power).length)) {
+    r.append(el('span', { class: 'small muted' }, ` pool: ${player.pool.energy}E ${Object.entries(player.pool.power).map(([d, n]) => `${n}${d[0].toUpperCase()}`).join(' ')}`));
+  }
+  return r;
+}
+
+function renderBoard() {
+  const g = state.game;
+  const me = g.players[g.human], ai = g.players[g.ai];
+
+  // scoreboard
+  const sb = $('#scoreboard'); sb.innerHTML = '';
+  for (const p of [me, ai]) {
+    sb.append(el('div', { class: `score ${g.turn_player === p.idx ? 'active' : ''}` },
+      el('div', {}, el('b', {}, p.name), ' ', el('span', { class: 'points' }, p.points), el('span', { class: 'muted' }, `/${g.victory_score}`)),
+      el('div', { class: 'hand-count' }, `hand ${p.hand_size} · deck ${p.deck_size} · trash ${p.trash.length}` + (p.xp ? ` · XP ${p.xp}` : '')),
+      runesNode(p)));
+  }
+  sb.append(el('div', { class: 'score' }, el('div', {}, `Turn ${g.turn_number}`), el('div', { class: 'muted small' }, g.phase + (g.showdown ? ' · showdown' : '') + (g.chain.length ? ` · chain ${g.chain.length}` : ''))));
+
+  // bases
+  const fill = (zoneSel, units) => { const z = $(zoneSel + ' .units'); z.innerHTML = ''; units.forEach(u => z.append(unitNode(u))); };
+  fill('#my-base', g.board.filter(o => o.controller === g.human && o.location === 'base' && o.type !== 'rune' && !o.attached_to));
+  fill('#ai-base', g.board.filter(o => o.controller === g.ai && o.location === 'base' && o.type !== 'rune' && !o.attached_to));
+  // legends sit in the base too
+  for (const [sel, p] of [['#my-base', me], ['#ai-base', ai]]) {
+    if (p.legend) $(sel + ' .units').prepend(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'} gear`, title: p.legend.text }, el('div', {}, '⚜ ', p.legend.name), el('span', { class: 'kw' }, 'Legend')));
+    if (p.champion_zone) $(sel + ' .units').append(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'}`, style: 'opacity:.7', title: p.champion_zone.text }, el('div', {}, '♛ ', p.champion_zone.name), el('span', { class: 'kw' }, 'champion zone')));
+  }
+
+  // battlefields
+  const bfs = $('#battlefields'); bfs.innerHTML = '';
+  for (const bf of g.battlefields) {
+    const cls = `zone bf ${bf.controller !== null ? 'controlled-' + (bf.controller === g.human ? 0 : 1) : ''} ${bf.contested_by !== null ? 'contested' : ''}`;
+    const z = el('div', { class: cls, 'data-bf': bf.id },
+      el('h3', {}, bf.name, bf.controller !== null ? ` — ${g.players[bf.controller].name}` : '', bf.facedown ? ' 🂠' : ''),
+      el('div', { class: 'bftext' }, bf.text || ''),
+      el('div', { class: 'units' }));
+    const units = z.querySelector('.units');
+    g.board.filter(o => o.location === bf.id && !o.attached_to && o.type !== 'rune').forEach(u => units.append(unitNode(u)));
+    if (state.moveMode && state.selected.size) {
+      z.append(el('button', { class: 'drop primary', onclick: () => sendMove(bf.id) }, 'Move here'));
+    }
+    bfs.append(z);
+  }
+  if (state.moveMode && state.selected.size) {
+    $('#my-base').append(el('button', { class: 'drop', style: 'float:right', onclick: () => sendMove('base') }, 'Move to base'));
+  }
+  $('#sel-name').textContent = [...state.selected].map(id => (g.board.find(o => o.id === id) || {}).name).filter(Boolean).join(', ') || 'nothing';
+  $('#fix-hand').placeholder = me.hand_size; $('#fix-deck').placeholder = me.deck_size;
+}
+
+function renderLog() {
+  const log = $('#log');
+  const g = state.game;
+  for (const e of g.events) {
+    if (e.n < state.lastEvent) continue;
+    const kind = (e.kind || '').replace(/[^a-z_]/g, '');
+    log.append(el('div', { class: kind }, e.text));
+    state.lastEvent = e.n + 1;
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function onUnitClick(o) {
+  const g = state.game;
+  if (o.controller === g.human || !state.moveMode) {
+    if (state.selected.has(o.id)) state.selected.delete(o.id); else state.selected.add(o.id);
+    renderBoard();
+  }
+  if (o.controller !== g.human && !state.moveMode) showCard(o.card_id);
+}
+
+async function showCard(cardId) {
+  try {
+    const c = await api(`/api/cards/${encodeURIComponent(cardId)}`);
+    const body = $('#card-dialog-body'); body.innerHTML = '';
+    body.append(el('h3', {}, c.name, ' ', el('span', { class: 'muted' }, c.cost + (c.might !== null ? ` · ${c.might}M` : ''))));
+    if (c.image) body.append(el('img', { class: 'cardimg', src: c.image, alt: '' }));
+    body.append(el('p', { style: 'white-space:pre-line' }, c.text || '(no text)'));
+    if (c.manual && c.manual.length) body.append(el('p', { class: 'problems' }, 'App cannot run automatically: ' + c.manual.join(' / ')));
+    $('#card-dialog').showModal();
+  } catch (e) { alert(e.message); }
+}
+
+// ----------------------------------------------------------------------------
+// 4. prompts: the server asks, we answer
+// ----------------------------------------------------------------------------
+async function sendAnswer(answer) {
+  const p = state.game.pending;
+  if (!p) return;
+  try {
+    const st = await api(`/api/games/${state.gameId}/answer`, 'POST', { prompt_id: p.id, answer });
+    applyState(st);
+  } catch (e) {
+    $('#prompt-panel').prepend(el('div', { class: 'problems' }, e.message));
+  }
+}
+
+function applyState(st) {
+  state.game = st;
+  state.moveMode = false;
+  state.selected.clear();
+  renderBoard();
+  renderLog();
+  renderPrompt();
+}
+
+function renderPrompt() {
+  const panel = $('#prompt-panel'); panel.innerHTML = '';
+  const g = state.game;
+  if (g.winner !== null) {
+    panel.append(el('h2', {}, g.winner === g.human ? '🏆 You win!' : '💀 The AI wins.'),
+      el('button', { class: 'primary', onclick: () => showScreen('home') }, 'New game'));
+    return;
+  }
+  const p = g.pending;
+  if (!p) { panel.append(el('div', { class: 'waiting' }, 'Waiting for the server…')); return; }
+  panel.append(el('div', { class: 'prompt-text' }, p.text));
+  const kindFn = PROMPTS[p.kind] || promptGeneric;
+  kindFn(panel, p);
+}
+
+const PROMPTS = {
+  mulligan(panel, p) {
+    const row = el('div', { class: 'row' });
+    for (const n of [0, 1, 2]) row.append(el('button', { class: n === 0 ? 'primary' : '', onclick: () => sendAnswer(n) }, n === 0 ? 'Keep all' : `Set aside ${n}`));
+    panel.append(row);
+  },
+
+  yes_no(panel) {
+    panel.append(el('div', { class: 'row' },
+      el('button', { class: 'primary', onclick: () => sendAnswer(true) }, 'Yes'),
+      el('button', { onclick: () => sendAnswer(false) }, 'No')));
+  },
+
+  manual_effect(panel, p) {
+    panel.append(el('p', { class: 'muted', style: 'white-space:pre-line' }, p.context.text || ''),
+      el('p', { class: 'small' }, 'Apply the effect with your real cards (and the Manual corrections panel if the board must change), then continue.'),
+      el('button', { class: 'primary', onclick: () => sendAnswer(true) }, 'Done, continue'));
+  },
+
+  declare_runes(panel, p) {
+    // The app guessed which rune domains you channeled; correct them if needed.
+    const selects = p.options.map(o => {
+      const s = el('select', {});
+      for (const d of p.context.domains) s.append(el('option', { value: d, selected: d === o.domain ? '' : null }, d));
+      return s;
+    });
+    const row = el('div', { class: 'row wrap' }); selects.forEach(s => row.append(s));
+    panel.append(row, el('div', { class: 'row' },
+      el('button', { class: 'primary', onclick: () => sendAnswer(null) }, 'Correct as shown'),
+      el('button', { onclick: () => sendAnswer(selects.map(s => s.value)) }, 'Use my selection')));
+  },
+
+  choose(panel, p) {
+    // Pick between p.min and p.max of the options.
+    const chosen = new Set();
+    const confirm = el('button', { class: 'primary', disabled: p.min > 0 ? '' : null, onclick: () => sendAnswer([...chosen]) }, p.max === 1 ? 'Choose' : `Confirm (${p.min}-${p.max})`);
+    for (const o of p.options) {
+      const label = o.name !== undefined ? `${o.name}${o.might !== undefined ? ` (${o.might}M)` : ''}${o.controller !== undefined ? (o.controller === state.game.human ? ' – yours' : ' – enemy') : ''}` : String(o.id);
+      const b = el('button', { class: 'opt', onclick: () => {
+        if (p.max === 1) { sendAnswer([o.id]); return; }
+        if (chosen.has(o.id)) chosen.delete(o.id); else if (chosen.size < p.max) chosen.add(o.id);
+        b.classList.toggle('chosen', chosen.has(o.id));
+        confirm.disabled = chosen.size < p.min;
+      } }, label);
+      panel.append(b);
+    }
+    if (p.max !== 1 || p.min === 0) panel.append(confirm);
+    if (p.min === 0) panel.append(el('button', { onclick: () => sendAnswer([]) }, 'None'));
+  },
+
+  choose_battlefield(panel, p) { PROMPTS.choose(panel, { ...p, min: 1, max: 1 }); },
+
+  assign_damage(panel, p) {
+    // One number input per enemy unit; must sum to p.amount.
+    const inputs = {};
+    let left = p.amount;
+    for (const o of p.options) {
+      const give = Math.min(left, o.needed); left -= give;
+      const inp = el('input', { type: 'number', min: 0, max: p.amount, value: give, style: 'width:4em' });
+      inputs[o.id] = inp;
+      panel.append(el('div', { class: 'row' }, inp, `${o.name} (${o.might}M, needs ${o.needed}${o.tank ? ', Tank' : ''}${o.backline ? ', Backline' : ''})`));
+    }
+    panel.append(el('button', { class: 'primary', onclick: () => {
+      const ans = {}; let sum = 0;
+      for (const [id, inp] of Object.entries(inputs)) { ans[id] = Number(inp.value || 0); sum += ans[id]; }
+      if (sum !== p.amount) { alert(`Damage must total ${p.amount} (you assigned ${sum}).`); return; }
+      sendAnswer(ans);
+    } }, 'Assign'));
+  },
+
+  main_action(panel, p) {
+    const g = state.game;
+    const me = g.players[g.human];
+    const grid = el('div', { class: 'actions' });
+    grid.append(el('button', { class: 'primary', onclick: () => playCardFlow() }, '▶ Play a card'));
+    if (me.champion_zone) grid.append(el('button', { onclick: () => sendAnswer({ type: 'play', object: me.champion_zone.id, from: 'champion_zone' }) }, `♛ Play ${me.champion_zone.name}`));
+    grid.append(el('button', { onclick: () => { state.moveMode = !state.moveMode; renderBoard(); renderPrompt(); } }, state.moveMode ? '✖ Cancel move' : '➜ Move units'));
+    for (const o of p.options) {
+      if (o.type === 'ability') grid.append(el('button', { onclick: () => sendAnswer({ type: 'ability', object: o.object, index: o.index }) }, `⚡ ${o.name}: ${o.text}`));
+      if (o.type === 'play_facedown') grid.append(el('button', { onclick: () => sendAnswer({ type: 'play_facedown', battlefield: o.battlefield }) }, `🂠 Play facedown card at ${bfName(o.battlefield)}`));
+      if (o.type === 'hide') grid.append(el('button', { onclick: () => hideFlow() }, '🂠 Hide a card'));
+    }
+    grid.append(el('button', { class: 'danger', onclick: () => sendAnswer({ type: 'end_turn' }) }, '⏭ End turn'));
+    panel.append(grid);
+    if (state.moveMode) panel.append(el('p', { class: 'small muted' }, 'Tap your ready units to select them, then press "Move here" on a battlefield (or "Move to base"). Units need Ganking to go battlefield → battlefield.'));
+    const pool = me.pool;
+    panel.append(el('p', { class: 'small muted' }, `Ready runes: ${me.runes.filter(r => !r.exhausted).length}/${me.runes.length}` + (pool.energy ? ` · pool ${pool.energy} energy` : '')));
+  },
+
+  reaction(panel, p) { reactionPanel(panel, p, false); },
+  showdown(panel, p) { reactionPanel(panel, p, true); },
+};
+
+function reactionPanel(panel, p, isShowdown) {
+  const grid = el('div', { class: 'actions' });
+  grid.append(el('button', { class: 'primary', onclick: () => sendAnswer({ type: 'pass' }) }, isShowdown ? 'Pass' : 'No reaction'));
+  grid.append(el('button', { onclick: () => playCardFlow() }, isShowdown ? '▶ Play Action/Reaction' : '▶ Play a Reaction'));
+  for (const o of p.options) {
+    if (o.type === 'ability') grid.append(el('button', { onclick: () => sendAnswer({ type: 'ability', object: o.object, index: o.index }) }, `⚡ ${o.name}: ${o.text}`));
+    if (o.type === 'play_facedown') grid.append(el('button', { onclick: () => sendAnswer({ type: 'play_facedown', battlefield: o.battlefield }) }, `🂠 Facedown card at ${bfName(o.battlefield)}`));
+  }
+  panel.append(grid);
+  if (p.context && p.context.chain && p.context.chain.length) {
+    panel.append(el('p', { class: 'small muted' }, 'On the chain: ' + p.context.chain.map(c => c.label).join(' → ')));
+  }
+}
+
+function promptGeneric(panel, p) {
+  panel.append(el('pre', { class: 'small' }, JSON.stringify(p, null, 1)),
+    el('button', { onclick: () => sendAnswer(null) }, 'Continue'));
+}
+
+function bfName(id) { const b = state.game.battlefields.find(x => x.id === id); return b ? b.name : id; }
+
+async function sendMove(dest) {
+  const units = [...state.selected];
+  if (!units.length) return;
+  await sendAnswer({ type: 'move', units, to: dest });
+}
+
+async function playCardFlow() {
+  const cardId = await pickCard('Which card are you playing?');
+  if (!cardId) return;
+  await sendAnswer({ type: 'play', card_id: cardId });
+}
+
+async function hideFlow() {
+  const g = state.game;
+  const mine = g.battlefields.filter(b => b.controller === g.human && !b.facedown);
+  if (!mine.length) return;
+  let bf = mine[0].id;
+  if (mine.length > 1) {
+    const pick = prompt('Hide at which battlefield? ' + mine.map((b, i) => `${i + 1}=${b.name}`).join(', '), '1');
+    bf = (mine[Number(pick) - 1] || mine[0]).id;
+  }
+  const cardId = await pickCard('Which card are you hiding?');
+  if (!cardId) return;
+  await sendAnswer({ type: 'hide', battlefield: bf, card_id: cardId });
+}
+
+// ----------------------------------------------------------------------------
+// 5. the card picker: keypad / typed name / voice / camera -> card id
+// ----------------------------------------------------------------------------
+function pickCard(title) {
+  return new Promise((resolve) => {
+    state.pickerResolve = resolve;
+    $('#picker-title').textContent = title;
+    $('#picker-input').value = '';
+    $('#picker-matches').innerHTML = '';
+    $('#picker-status').textContent = '';
+    stopCamera();
+    $('#picker').showModal();
+    $('#picker-input').focus();
+  });
+}
+
+function closePicker(result) {
+  stopCamera();
+  $('#picker').close();
+  const r = state.pickerResolve; state.pickerResolve = null;
+  if (r) r(result || null);
+}
+
+let recognizeTimer = null;
+async function recognizeText(text) {
+  if (!text.trim()) { $('#picker-matches').innerHTML = ''; return; }
+  const url = state.gameId ? `/api/games/${state.gameId}/recognize` : null;
+  let matches;
+  if (url) matches = (await api(url, 'POST', { text })).matches;
+  else matches = (await api(`/api/cards?q=${encodeURIComponent(text)}`)).cards.map(c => ({ card: c, score: c.score || 100, how: c.how || 'name' }));
+  const box = $('#picker-matches'); box.innerHTML = '';
+  if (!matches.length) { box.append(el('div', { class: 'muted small' }, 'No match. Try the collector number.')); return; }
+  for (const m of matches) {
+    const c = m.card;
+    box.append(el('div', { class: 'item', onclick: () => closePicker(c.id) },
+      el('span', {}, `${c.name} `, el('span', { class: 'muted' }, c.cost + (c.might !== null && c.might !== undefined ? ` ${c.might}M` : ''))),
+      el('span', { class: 'score' }, `${c.number || c.id} · ${Math.round(m.score)}% ${m.how}`)));
+  }
+}
+
+function buildKeypad() {
+  const kp = $('#picker-keypad'); kp.innerHTML = '';
+  for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK']) {
+    kp.append(el('button', { onclick: () => {
+      const inp = $('#picker-input');
+      if (k === '⌫') inp.value = inp.value.slice(0, -1);
+      else if (k === 'OK') { const first = $('#picker-matches .item'); if (first) first.click(); return; }
+      else inp.value += k;
+      recognizeText(inp.value);
+    } }, k));
+  }
+}
+
+// --- voice: the browser's built-in speech recognition (Chrome, Safari, Edge).
+function startVoice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('#picker-status').textContent = 'Speech recognition is not available in this browser.'; return; }
+  const rec = new SR();
+  rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 3;
+  $('#picker-status').textContent = 'Listening… say the card name.';
+  rec.onresult = (ev) => {
+    // Try each alternative the browser heard; the server picks the best card.
+    const heard = [...ev.results[0]].map(r => r.transcript).join('\n');
+    $('#picker-input').value = ev.results[0][0].transcript;
+    $('#picker-status').textContent = `Heard: "${ev.results[0][0].transcript}"`;
+    recognizeText(heard);
+  };
+  rec.onerror = (ev) => { $('#picker-status').textContent = 'Voice error: ' + ev.error; };
+  rec.start();
+}
+
+// --- camera: show the live camera, snap a frame, OCR it with tesseract.js,
+//     send the text to the server which fuzzy-matches it against your deck.
+let cameraStream = null;
+async function startCamera() {
+  const video = $('#picker-video');
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } });
+  } catch (e) { $('#picker-status').textContent = 'Camera not available: ' + e.message; return; }
+  video.srcObject = cameraStream; video.hidden = false; await video.play();
+  $('#picker-status').textContent = 'Point at the card name (top of the card), then tap the video.';
+  video.onclick = snapAndOcr;
+}
+
+function stopCamera() {
+  if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
+  const v = $('#picker-video'); v.hidden = true; v.srcObject = null;
+}
+
+async function loadTesseract() {
+  if (window.Tesseract) return;
+  await new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = ok; s.onerror = () => fail(new Error('could not load tesseract.js'));
+    document.head.append(s);
+  });
+}
+
+async function snapAndOcr() {
+  const video = $('#picker-video'), canvas = $('#picker-canvas');
+  canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0);
+  // Simple contrast boost helps OCR on glossy cards.
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const gray = 0.3 * img.data[i] + 0.59 * img.data[i + 1] + 0.11 * img.data[i + 2];
+    const v = gray > 140 ? 255 : gray < 90 ? 0 : (gray - 90) * 255 / 50;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+  }
+  ctx.putImageData(img, 0, 0);
+  $('#picker-status').textContent = 'Reading…';
+  try {
+    await loadTesseract();
+    const { data } = await window.Tesseract.recognize(canvas, 'eng');
+    const text = (data.text || '').trim();
+    $('#picker-status').textContent = text ? `Read: ${text.slice(0, 80)}` : 'Could not read anything; try again closer.';
+    if (text) recognizeText(text);
+  } catch (e) { $('#picker-status').textContent = 'OCR failed: ' + e.message; }
+}
+
+// ----------------------------------------------------------------------------
+// 6. home screen: decks, presets, start
+// ----------------------------------------------------------------------------
+const DEMO_DECK = `Legend: Pyra, the Ember Legend
+Champion: Pyra, Flamebrand x3
+3 Ember Recruit
+3 Cinder Brawler
+3 Ash Vanguard
+3 Flame Dancer
+3 Pyre Giant
+3 Blaze Rush
+3 Scorch
+3 Kindle
+2 War Drum
+3 Searing Bolt
+3 Fire Bomber
+3 Ember Hound
+Runes: 12 Fury
+Battlefield: Training Grounds
+Battlefield: Beacon Hill
+Battlefield: Old Quarry`;
+
+async function loadHome() {
+  const { presets } = await api('/api/presets');
+  const sel = $('#ai-preset'); sel.innerHTML = '';
+  for (const p of presets) sel.append(el('option', { value: p.id, disabled: p.available ? null : '' }, `${p.name} — ${p.notes}`));
+  await loadDecks();
+  const saved = localStorage.getItem('riftbound.deckText');
+  if (saved && !$('#deck-text').value) $('#deck-text').value = saved;
+}
+
+async function loadDecks() {
+  const { decks } = await api('/api/decks');
+  const box = $('#deck-list'); box.innerHTML = '';
+  if (!decks.length) box.append(el('div', { class: 'muted small' }, 'No saved decks yet.'));
+  for (const d of decks) {
+    const item = el('div', { class: `item ${localStorage.getItem('riftbound.deckSlug') === d.slug ? 'chosen' : ''}`, onclick: () => { localStorage.setItem('riftbound.deckSlug', d.slug); loadDecks(); } },
+      el('span', {}, `${d.name} `, el('span', { class: 'muted' }, `${d.cards} cards`)),
+      el('button', { class: 'small', onclick: async (ev) => { ev.stopPropagation(); await api(`/api/decks/${d.slug}`, 'DELETE'); loadDecks(); } }, '✕'));
+    box.append(item);
+  }
+}
+
+function showProblems(problems, okText) {
+  const box = $('#deck-problems');
+  box.className = 'problems' + (problems.length ? '' : ' ok');
+  box.textContent = problems.length ? problems.join('\n') : okText;
+}
+
+async function startGame() {
+  const first = $('#first').value;
+  const body = {
+    ai_preset: $('#ai-preset').value, difficulty: $('#difficulty').value,
+    honor_mode: $('#honor-mode').checked, player_name: $('#player-name').value || 'You',
+    human_first: first === '' ? null : first === 'human',
+  };
+  const slug = localStorage.getItem('riftbound.deckSlug');
+  if ($('#deck-text').value.trim()) { body.deck_text = $('#deck-text').value; body.deck_name = $('#deck-name').value; }
+  else if (slug) body.deck_slug = slug;
+  else { showProblems(['Paste a deck list or pick a saved deck first.']); return; }
+  try {
+    const st = await api('/api/games', 'POST', body);
+    state.gameId = st.id; state.lastEvent = 0; $('#log').innerHTML = '';
+    applyState(st);
+    showScreen('game');
+    history.replaceState(null, '', `#game=${st.id}`);
+  } catch (e) { showProblems([e.message]); }
+}
+
+async function resumeFromHash() {
+  const m = location.hash.match(/#game=(\w+)/);
+  if (!m) return false;
+  try {
+    const st = await api(`/api/games/${m[1]}`);
+    state.gameId = st.id; state.lastEvent = 0; $('#log').innerHTML = '';
+    applyState(st); showScreen('game'); return true;
+  } catch (e) { history.replaceState(null, '', '#'); return false; }
+}
+
+// ----------------------------------------------------------------------------
+// wiring
+// ----------------------------------------------------------------------------
+document.addEventListener('DOMContentLoaded', async () => {
+  for (const b of document.querySelectorAll('[data-nav]')) b.addEventListener('click', () => showScreen(b.dataset.nav));
+  $('#deck-demo').onclick = () => { $('#deck-text').value = DEMO_DECK; $('#deck-name').value = 'Ember Legion (demo)'; };
+  $('#deck-preview').onclick = async () => {
+    const r = await api('/api/decks/preview', 'POST', { text: $('#deck-text').value, name: $('#deck-name').value });
+    showProblems(r.problems, `Looks good: ${r.deck.legend_id} / ${r.deck.champion_id}, ${r.cards.reduce((a, c) => a + c.copies, 0)} main deck cards.`);
+    localStorage.setItem('riftbound.deckText', $('#deck-text').value);
+  };
+  $('#deck-save').onclick = async () => {
+    const r = await api('/api/decks', 'POST', { text: $('#deck-text').value, name: $('#deck-name').value });
+    showProblems(r.problems, r.slug ? `Saved as "${r.slug}".` : 'Saved.');
+    if (r.slug) localStorage.setItem('riftbound.deckSlug', r.slug);
+    localStorage.setItem('riftbound.deckText', $('#deck-text').value);
+    loadDecks();
+  };
+  $('#start').onclick = startGame;
+
+  // picker
+  buildKeypad();
+  $('#picker-input').addEventListener('input', (ev) => { clearTimeout(recognizeTimer); recognizeTimer = setTimeout(() => recognizeText(ev.target.value), 200); });
+  $('#picker-input').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { const f = $('#picker-matches .item'); if (f) f.click(); } });
+  $('#picker-cancel').onclick = () => closePicker(null);
+  $('#picker-voice').onclick = startVoice;
+  $('#picker-scan').onclick = startCamera;
+  $('#picker').addEventListener('close', () => { if (state.pickerResolve) closePicker(null); });
+
+  // manual corrections
+  for (const b of document.querySelectorAll('[data-manual]')) {
+    b.addEventListener('click', async () => {
+      const body = { action: b.dataset.manual, amount: Number(b.dataset.amount || 1) };
+      if (!b.dataset.noobj) {
+        const id = [...state.selected][0];
+        if (id === undefined) { alert('Tap a unit on the board first.'); return; }
+        body.object = id;
+      }
+      if (body.action === 'hand_size') body.amount = Number($('#fix-hand').value);
+      if (body.action === 'deck_size') body.amount = Number($('#fix-deck').value);
+      if (body.action === 'token') body.name = 'Recruit';
+      try { applyState(await api(`/api/games/${state.gameId}/manual`, 'POST', body)); }
+      catch (e) { alert(e.message); }
+    });
+  }
+
+  // card browser
+  let t = null;
+  $('#card-q').addEventListener('input', (ev) => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const { cards } = await api(`/api/cards?q=${encodeURIComponent(ev.target.value)}`);
+      const box = $('#card-results'); box.innerHTML = '';
+      for (const c of cards) box.append(el('div', { class: 'item', onclick: () => showCard(c.id) },
+        el('span', {}, `${c.name} `, el('span', { class: 'muted' }, `${c.cost}${c.might !== null ? ` ${c.might}M` : ''} · ${c.type}`)),
+        el('span', { class: 'score' }, (c.id) + (c.ai_playable ? '' : ' · manual'))));
+    }, 200);
+  });
+
+  await loadHome();
+  if (!(await resumeFromHash())) showScreen('home');
+});

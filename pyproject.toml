@@ -1,0 +1,20 @@
+[project]
+name = "riftbound-pve"
+version = "0.1.0"
+description = "Play Riftbound against a computer opponent using your real, physical cards."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "rapidfuzz>=3.6",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["riftbound*"]

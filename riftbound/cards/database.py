@@ -1,0 +1,186 @@
+"""Load card data from ``data/*.json`` and offer lookups.
+
+Two files are merged:
+
+* ``data/seed_cards.json`` – always present: tokens and basic runes (fully
+  specified by the Core Rules) plus the fan-made ``TEST`` set used by the
+  tests and the demo decks.
+* ``data/cards.json`` – the real card database, produced by
+  ``scripts/fetch_cards.py``. Optional; the app works without it.
+
+JSON card shape (see ``scripts/fetch_cards.py`` for the importer that writes it)::
+
+    {"id": "OGN-030", "name": "Jinx, Demolitionist", "type": "unit",
+     "supertypes": ["champion"], "tags": ["Jinx", "Zaun"], "domains": ["chaos"],
+     "energy": 3, "power": ["chaos"], "might": 4, "text": "...",
+     "effect_text": "", "might_bonus": null, "rarity": "rare", "set": "OGN",
+     "number": "030", "image": "https://..."}
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Iterable, Optional
+
+from rapidfuzz import fuzz, process
+
+from .parser import parse_card_text
+from .schema import ANY_POWER, Card, CardType, Cost, Domain
+
+DATA_DIR = Path(os.environ.get("RIFTBOUND_DATA_DIR", Path(__file__).resolve().parents[2] / "data"))
+
+
+def _norm_name(name: str) -> str:
+    """Names are matched loosely: 'Jinx - Demolitionist' == 'Jinx, Demolitionist'."""
+    name = name.lower().replace("’", "'")
+    name = re.sub(r"\s*[-–—,:]\s*", " ", name)
+    name = re.sub(r"[^a-z0-9' ]+", " ", name)
+    return re.sub(r"\s+", " ", name).strip()
+
+
+def card_from_json(d: dict) -> Card:
+    doms = []
+    for x in d.get("domains", []) or []:
+        dom = Domain.from_symbol(str(x)) or (Domain(x.lower()) if str(x).lower() in Domain._value2member_map_ else None)
+        if dom and dom not in doms:
+            doms.append(dom)
+    power = []
+    for p in d.get("power", []) or []:
+        p = str(p).lower()
+        if p in ("any", "a"):
+            power.append(ANY_POWER)
+        else:
+            dom = Domain.from_symbol(p) or (Domain(p) if p in Domain._value2member_map_ else None)
+            if dom:
+                power.append(dom.value)
+    t = str(d.get("type", "unit")).lower()
+    if t not in CardType._value2member_map_:
+        t = "unit"
+    card = Card(
+        id=str(d["id"]),
+        name=d["name"],
+        type=CardType(t),
+        text=d.get("text", "") or "",
+        effect_text=d.get("effect_text", "") or "",
+        domains=doms,
+        cost=Cost(energy=int(d.get("energy", 0) or 0), power=power),
+        might=d.get("might"),
+        might_bonus=d.get("might_bonus"),
+        supertypes=[s.lower() for s in d.get("supertypes", []) or []],
+        tags=list(d.get("tags", []) or []),
+        rarity=str(d.get("rarity", "") or ""),
+        set_code=str(d.get("set", "") or str(d["id"]).split("-")[0]),
+        collector_number=str(d.get("number", "") or "-".join(str(d["id"]).split("-")[1:])),
+        image=d.get("image", "") or "",
+        is_token=bool(d.get("token", False)),
+    )
+    parse_card_text(card)
+    return card
+
+
+class CardDatabase:
+    def __init__(self, cards: Iterable[Card]):
+        self.cards: dict[str, Card] = {}
+        self.by_name: dict[str, list[Card]] = {}
+        for c in cards:
+            self.add(c)
+
+    def add(self, c: Card) -> None:
+        self.cards[c.id] = c
+        self.by_name.setdefault(_norm_name(c.name), []).append(c)
+
+    # ----- loading -------------------------------------------------------
+    @classmethod
+    def load(cls, data_dir: Path | None = None) -> "CardDatabase":
+        data_dir = Path(data_dir or DATA_DIR)
+        cards: list[Card] = []
+        for fname in ("seed_cards.json", "cards.json"):
+            path = data_dir / fname
+            if path.exists():
+                with open(path, encoding="utf-8") as f:
+                    payload = json.load(f)
+                for d in payload.get("cards", payload if isinstance(payload, list) else []):
+                    try:
+                        cards.append(card_from_json(d))
+                    except Exception as exc:  # noqa: BLE001 - keep loading the rest
+                        print(f"[cards] skipping {d.get('id')}: {exc}")
+        return cls(cards)
+
+    # ----- lookups -------------------------------------------------------
+    def __len__(self) -> int:
+        return len(self.cards)
+
+    def __iter__(self):
+        return iter(self.cards.values())
+
+    def get(self, card_id: str) -> Optional[Card]:
+        return self.cards.get(card_id) or self.cards.get(card_id.upper())
+
+    def find_by_name(self, name: str) -> Optional[Card]:
+        """Exact (normalised) name match. Prefers the non-promo printing."""
+        hits = self.by_name.get(_norm_name(name))
+        if not hits:
+            return None
+        return sorted(hits, key=lambda c: (len(c.id), c.id))[0]
+
+    def find_by_number(self, number: str, set_code: str | None = None) -> list[Card]:
+        """``'30'`` or ``'030'`` or ``'OGN-030'`` -> matching cards."""
+        number = number.strip().upper()
+        if "-" in number:
+            c = self.get(number)
+            return [c] if c else []
+        num = number.lstrip("0") or "0"
+        out = []
+        for c in self.cards.values():
+            if set_code and c.set_code.upper() != set_code.upper():
+                continue
+            cn = c.collector_number.split("-")[0].lstrip("0") or "0"
+            if cn == num and len(c.collector_number.split("-")) == 1:
+                out.append(c)
+        return out
+
+    def search(self, query: str, limit: int = 8, candidates: Iterable[Card] | None = None,
+               score_cutoff: int = 55) -> list[tuple[Card, float]]:
+        """Fuzzy name search (used by the scanner / voice / typed input).
+
+        ``candidates`` restricts matching to e.g. the registered physical deck,
+        which makes even poor OCR output land on the right card.
+        """
+        pool = list(candidates) if candidates is not None else list(self.cards.values())
+        if not pool:
+            return []
+        # Deduplicate names (promo reprints share a name).
+        names: dict[str, Card] = {}
+        for c in pool:
+            key = _norm_name(c.name)
+            if key not in names or len(c.id) < len(names[key].id):
+                names[key] = c
+        q = _norm_name(query)
+        results = process.extract(q, list(names.keys()), scorer=fuzz.WRatio, limit=limit,
+                                  score_cutoff=score_cutoff)
+        return [(names[name], score) for name, score, _ in results]
+
+    def units(self) -> list[Card]:
+        return [c for c in self.cards.values() if c.type == CardType.UNIT and not c.is_token]
+
+    def playable_set(self, set_code: str | None = None) -> list[Card]:
+        return [c for c in self.cards.values()
+                if not c.is_token and (set_code is None or c.set_code == set_code)]
+
+
+_DB: Optional[CardDatabase] = None
+
+
+def get_db() -> CardDatabase:
+    global _DB
+    if _DB is None:
+        _DB = CardDatabase.load()
+    return _DB
+
+
+def reload_db() -> CardDatabase:
+    global _DB
+    _DB = CardDatabase.load()
+    return _DB

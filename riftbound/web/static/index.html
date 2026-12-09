@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Riftbound PvE</title>
+<link rel="stylesheet" href="/static/style.css">
+<!--
+  tesseract.js does optical character recognition (OCR) *inside the browser*:
+  the photo never leaves your phone. It is only loaded when you press "Scan".
+-->
+</head>
+<body>
+<!--
+  The page has three "screens" (plain <section>s). app.js shows exactly one
+  of them at a time by toggling the `hidden` attribute:
+    #screen-home  : pick / register your physical deck, pick the AI, start
+    #screen-game  : the board, the log, and the prompt panel
+    #screen-cards : card browser (handy for checking what the app knows)
+-->
+
+<header>
+  <h1>Riftbound <span class="muted">PvE</span></h1>
+  <nav>
+    <button data-nav="home">Home</button>
+    <button data-nav="game" id="nav-game" disabled>Game</button>
+    <button data-nav="cards">Cards</button>
+  </nav>
+</header>
+
+<!-- ============================================================ HOME -->
+<section id="screen-home">
+  <div class="cols">
+    <div class="card-box">
+      <h2>1. Your physical deck</h2>
+      <p class="muted">Paste your deck list once. The app then only has to tell apart ~25 card names
+        when you scan, type or say a card, which makes recognition very reliable.</p>
+      <label>Deck name <input id="deck-name" value="My deck"></label>
+      <textarea id="deck-text" rows="12" placeholder="Legend: Pyra, the Ember Legend
+Champion: Pyra, Flamebrand x3
+3 Cinder Brawler
+3x Ash Vanguard
+Searing Bolt x3
+...
+Runes: 12 Fury
+Battlefield: Old Quarry
+Battlefield: Beacon Hill
+Battlefield: Training Grounds"></textarea>
+      <div class="row">
+        <button id="deck-preview">Check</button>
+        <button id="deck-save" class="primary">Save deck</button>
+        <button id="deck-demo">Load demo deck</button>
+      </div>
+      <div id="deck-problems" class="problems"></div>
+      <h3>Saved decks</h3>
+      <div id="deck-list" class="list"></div>
+    </div>
+
+    <div class="card-box">
+      <h2>2. Opponent &amp; start</h2>
+      <label>AI deck <select id="ai-preset"></select></label>
+      <label>Difficulty
+        <select id="difficulty">
+          <option value="easy">Easy (makes mistakes)</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+      </label>
+      <label>Who goes first
+        <select id="first">
+          <option value="">Coin flip</option>
+          <option value="human">Me</option>
+          <option value="ai">The AI</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="honor-mode">
+        Honor mode: I pay my runes myself, don't check costs</label>
+      <label>Your name <input id="player-name" value="You"></label>
+      <button id="start" class="primary big">Start game</button>
+      <p class="muted small">You play with your real cards on the table. The app tracks the AI's
+        cards, your runes, points, battlefields and the chain. Your hand and deck are only counted.</p>
+
+      <h3>How to play with real cards</h3>
+      <ol class="small">
+        <li>Shuffle your physical deck, draw 4, mulligan as usual. Tell the app how many you set aside.</li>
+        <li>On your turn, the app channels your runes and tells you which to exhaust when you pay.</li>
+        <li>To play a card: type its collector number, type/say its name, or point the camera at it.</li>
+        <li>Move units with the arrows, the AI reacts, combat is calculated for you.</li>
+        <li>If a card does something the app can't model, it asks you to resolve it by hand
+            and gives you a <em>Manual</em> panel to fix anything on the board.</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ GAME -->
+<section id="screen-game" hidden>
+  <div id="scoreboard" class="row"></div>
+
+  <div class="board">
+    <!-- battlefields and bases are rendered by app.js -->
+    <div id="ai-base" class="zone base"><h3>AI base</h3><div class="units"></div></div>
+    <div id="battlefields" class="bfs"></div>
+    <div id="my-base" class="zone base mine"><h3>Your base</h3><div class="units"></div></div>
+  </div>
+
+  <div class="cols">
+    <div class="card-box" id="prompt-panel">
+      <!-- the current decision, rendered by renderPrompt() -->
+    </div>
+    <div class="card-box">
+      <h3>Log</h3>
+      <div id="log" class="log"></div>
+      <details>
+        <summary>Manual corrections</summary>
+        <p class="muted small">Use these when a card did something the app could not model, or
+          to fix a mistake. Pick a unit on the board first (tap it), then an action.</p>
+        <div id="manual" class="manual">
+          <span>Selected: <b id="sel-name">nothing</b></span>
+          <div class="row wrap">
+            <button data-manual="deal">Deal 1 dmg</button>
+            <button data-manual="deal" data-amount="3">Deal 3</button>
+            <button data-manual="kill">Kill</button>
+            <button data-manual="buff">Buff</button>
+            <button data-manual="might">+1 might</button>
+            <button data-manual="might" data-amount="-1">-1 might</button>
+            <button data-manual="stun">Stun</button>
+            <button data-manual="ready">Ready</button>
+            <button data-manual="exhaust">Exhaust</button>
+            <button data-manual="heal">Heal</button>
+          </div>
+          <div class="row wrap">
+            <button data-manual="draw" data-noobj="1">I draw 1</button>
+            <button data-manual="discard" data-noobj="1">I discard 1</button>
+            <button data-manual="channel" data-noobj="1">Channel 1</button>
+            <button data-manual="ready_rune" data-noobj="1">Ready my runes</button>
+            <button data-manual="points" data-noobj="1" data-amount="1">+1 point</button>
+            <button data-manual="points" data-noobj="1" data-amount="-1">-1 point</button>
+            <button data-manual="token" data-noobj="1">Recruit token</button>
+          </div>
+          <div class="row">
+            <label>Hand size <input type="number" id="fix-hand" min="0" max="20" style="width:4em"></label>
+            <button data-manual="hand_size" data-noobj="1">Set</button>
+            <label>Deck size <input type="number" id="fix-deck" min="0" max="60" style="width:4em"></label>
+            <button data-manual="deck_size" data-noobj="1">Set</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ CARDS -->
+<section id="screen-cards" hidden>
+  <div class="card-box">
+    <h2>Card browser</h2>
+    <p class="muted small">Only cards in <code>data/cards.json</code> + the built-in demo set are known.
+      Run <code>python scripts/fetch_cards.py --url ...</code> to import the real card list.</p>
+    <input id="card-q" placeholder="name or number…">
+    <div id="card-results" class="list"></div>
+  </div>
+</section>
+
+<!-- Card picker dialog: shared by "play a card" and "hide a card". -->
+<dialog id="picker">
+  <h3 id="picker-title">Which card?</h3>
+  <div class="row">
+    <input id="picker-input" placeholder="number (30), name, or say it…" autocomplete="off">
+    <button id="picker-voice" title="Say the card name">🎤</button>
+    <button id="picker-scan" title="Scan with camera">📷</button>
+  </div>
+  <div id="picker-keypad" class="keypad"></div>
+  <video id="picker-video" hidden playsinline muted></video>
+  <canvas id="picker-canvas" hidden></canvas>
+  <div id="picker-status" class="muted small"></div>
+  <div id="picker-matches" class="list"></div>
+  <div class="row">
+    <button id="picker-cancel">Cancel</button>
+  </div>
+</dialog>
+
+<!-- Card detail popup -->
+<dialog id="card-dialog"><div id="card-dialog-body"></div><button onclick="this.parentElement.close()">Close</button></dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

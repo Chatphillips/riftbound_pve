@@ -1,0 +1,110 @@
+# Riftbound PvE
+
+Play **Riftbound** (Riot's trading card game) with your **real, physical cards** against a
+computer opponent. The app runs the rules, tracks the computer's deck, your runes, points,
+battlefields and the chain, and asks you for decisions. Your hand and deck stay in your hands:
+the app only counts them.
+
+Built in Python (FastAPI) with a small, framework-free browser UI. Deploys to Railway from the
+Dockerfile.
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+uvicorn riftbound.web.app:app --reload
+```
+
+Open <http://localhost:8000>, press **Load demo deck**, **Save deck**, then **Start game**.
+The demo set (`data/seed_cards.json`) is a small fan-made card pool so everything works out of
+the box. To play with the real cards, import the card database (next section).
+
+Run the tests with `python -m pytest`. Watch the AI play itself with
+`python scripts/selfplay.py 10`.
+
+## Importing the real card list
+
+Card text is not bundled (it is Riot's). Import it once, and again after each new set:
+
+```bash
+# from the community card API used by riftbound.gg
+python scripts/fetch_cards.py --url "https://api.dotgg.gg/cgfw/getcards?game=riftbound&mode=indexed"
+```
+
+```bash
+# or from a JSON / CSV export you already have
+python scripts/fetch_cards.py --file my_cards.json
+```
+
+Add `--inspect` to see the raw fields of the first records if the mapping looks wrong, and
+`--images` to download card images into `data/images/`. The result is written to
+`data/cards.json`; commit it so Railway ships it. The script prints how many cards the rules
+engine understands fully ("AI playable") and how many it can only track with your help.
+
+## Playing with physical cards
+
+Register your deck list once (paste it on the home screen). From then on the app only has to
+tell apart the ~25 names in your deck, so every input method below is reliable:
+
+| Method | How |
+| --- | --- |
+| Keypad | Type the collector number printed on the card (`30`, `030` or `OGN-030`). |
+| Name | Type a few letters; fuzzy matching finds the card. |
+| Voice | Press the microphone and say the card name (browser speech recognition). |
+| Camera | Press the camera, point at the card name and tap the picture. Text is read in the browser (tesseract.js), then matched against your deck. |
+
+During the game:
+
+- **Runes**: the app channels your runes and, when you play a card, tells you which runes to
+  exhaust or recycle. Tick *Honor mode* if you'd rather pay by hand with no checking.
+- **Hand and deck** are counted, never seen. Mulligan by telling the app how many cards you set
+  aside. If the counts drift, fix them under *Manual corrections*.
+- **Moves and combat**: tap your units, press *Move here* on a battlefield. The AI gets its
+  reaction windows, then combat damage is computed and assigned by the rules (Tank first,
+  Backline last, lethal in full).
+- **Reactions**: whenever the AI plays a spell or a showdown gives you Focus, the app asks you
+  whether you react. Play the Reaction/Action card from your hand and declare it.
+- **Cards the engine can't model**: the rules text parser understands common keywords and
+  effect templates. A card with text it can't parse is marked *manual*: you resolve the effect
+  with real cards and the *Manual corrections* panel (damage, kill, buff, stun, draw, points…).
+  The AI only plays decks whose cards it fully understands.
+
+## Deploying on Railway
+
+1. Push this repository to GitHub and create a Railway service from it. Railway picks up
+   `railway.toml` and builds the `Dockerfile`; `/api/health` is the health check.
+2. Optional: attach a volume and set `RIFTBOUND_VAR_DIR` to its mount path so registered
+   decks survive redeploys (the browser also keeps a copy of your deck text).
+3. Games are held in memory, so a redeploy ends games in progress.
+
+## How it is built (for Python developers)
+
+```
+riftbound/
+  cards/     schema.py (Card, Ability, Instruction), parser.py (card text -> abilities),
+             database.py (load, fuzzy search)
+  engine/    objects.py (zones, units, runes, prompts), payment.py (rune costs),
+             decks.py, game.py (turn loop, chain, showdowns, combat, scoring), effects.py
+  ai/        opponent.py (heuristic controller), decks.py (preset AI decks)
+  physical/  recognizer.py (number / name / OCR text -> card), decktext.py, storage.py
+  web/       app.py (FastAPI JSON API), static/ (index.html, app.js, style.css)
+scripts/     fetch_cards.py (import card data), build_seed.py (demo set), selfplay.py
+tests/       pytest suite
+```
+
+The engine is one Python generator (`Game._run`). Whenever a human must decide something it
+`yield`s a `Prompt`; the web API stores it, the browser renders buttons for it, and the
+answer is fed back with `Game.answer()`. The AI answers its prompts synchronously inside the
+generator, so the browser never waits on it.
+
+The browser code (`static/app.js`) is deliberately plain: one `api()` helper, a `state`
+object, `render*()` functions that build HTML from it, and a `PROMPTS` table with one function
+per prompt kind. No build step.
+
+## Known limits
+
+- Rules coverage follows the Core Rules (rev. 2026-10-09) for 1v1. Rare interactions
+  (replacement-effect ordering, layered continuous effects, multi-player modes) are simplified.
+- Cards whose text the parser can't read fall back to manual resolution.
+- OCR works best on the card's name line in good light; the collector number keypad is the
+  fastest fallback.

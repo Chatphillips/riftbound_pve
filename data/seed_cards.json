@@ -1,0 +1,943 @@
+{
+ "schema_version": 1,
+ "source": "seed: CR 187 tokens, CR 164 runes, fan-made TEST set",
+ "cards": [
+  {
+   "id": "TOKEN-RECRUIT",
+   "name": "Recruit",
+   "type": "unit",
+   "token": true,
+   "might": 1,
+   "tags": [
+    "Recruit"
+   ],
+   "text": "",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "RECRUIT",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-SPRITE",
+   "name": "Sprite",
+   "type": "unit",
+   "token": true,
+   "might": 3,
+   "tags": [
+    "Fae"
+   ],
+   "text": "[Temporary]",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "SPRITE",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-SAND-SOLDIER",
+   "name": "Sand Soldier",
+   "type": "unit",
+   "token": true,
+   "might": 2,
+   "tags": [
+    "Shurima"
+   ],
+   "text": "",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "SAND-SOLDIER",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-MECH",
+   "name": "Mech",
+   "type": "unit",
+   "token": true,
+   "might": 3,
+   "tags": [
+    "Mech"
+   ],
+   "text": "",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "MECH",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-GOLD",
+   "name": "Gold",
+   "type": "gear",
+   "token": true,
+   "might": null,
+   "tags": [],
+   "text": "[Reaction][>] Kill this, [E]: Add [A].",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "GOLD",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-REFLECTION",
+   "name": "Reflection",
+   "type": "unit",
+   "token": true,
+   "might": 0,
+   "tags": [],
+   "text": "",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "REFLECTION",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-BIRD",
+   "name": "Bird",
+   "type": "unit",
+   "token": true,
+   "might": 1,
+   "tags": [
+    "Bird"
+   ],
+   "text": "[Deflect]",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "BIRD",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-TENTACLE",
+   "name": "Tentacle",
+   "type": "unit",
+   "token": true,
+   "might": 1,
+   "tags": [
+    "Bilgewater"
+   ],
+   "text": "",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "TENTACLE",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-SHADOW-CLONE",
+   "name": "Shadow Clone",
+   "type": "unit",
+   "token": true,
+   "might": 0,
+   "tags": [],
+   "text": "When I attack, you may banish a unit from your trash. If you do, give me [Assault 4] this turn.",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "SHADOW-CLONE",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-BOMB",
+   "name": "Bomb",
+   "type": "gear",
+   "token": true,
+   "might": null,
+   "tags": [
+    "Bomb"
+   ],
+   "text": "[Deploy]\n[Deathknell][>] Deal 2 to an enemy unit here and kill all other Bombs you control here.",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "BOMB",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-BRUSH",
+   "name": "Brush",
+   "type": "battlefield",
+   "token": true,
+   "might": null,
+   "tags": [],
+   "text": "Bird, Cat, Dog, Poro, and Ivern units here have +1 [M].\nWhen you score here, you may replace this with the battlefield it replaced.",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "BRUSH",
+   "rarity": "token"
+  },
+  {
+   "id": "TOKEN-BARON-PIT",
+   "name": "Baron Pit",
+   "type": "battlefield",
+   "token": true,
+   "might": null,
+   "tags": [],
+   "text": "Units can move here from anywhere.",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "set": "TOKEN",
+   "number": "BARON-PIT",
+   "rarity": "token"
+  },
+  {
+   "id": "RUNE-FURY",
+   "name": "Fury Rune",
+   "type": "rune",
+   "domains": [
+    "fury"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "FURY",
+   "rarity": "rune"
+  },
+  {
+   "id": "RUNE-CALM",
+   "name": "Calm Rune",
+   "type": "rune",
+   "domains": [
+    "calm"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "CALM",
+   "rarity": "rune"
+  },
+  {
+   "id": "RUNE-MIND",
+   "name": "Mind Rune",
+   "type": "rune",
+   "domains": [
+    "mind"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "MIND",
+   "rarity": "rune"
+  },
+  {
+   "id": "RUNE-BODY",
+   "name": "Body Rune",
+   "type": "rune",
+   "domains": [
+    "body"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "BODY",
+   "rarity": "rune"
+  },
+  {
+   "id": "RUNE-CHAOS",
+   "name": "Chaos Rune",
+   "type": "rune",
+   "domains": [
+    "chaos"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "CHAOS",
+   "rarity": "rune"
+  },
+  {
+   "id": "RUNE-ORDER",
+   "name": "Order Rune",
+   "type": "rune",
+   "domains": [
+    "order"
+   ],
+   "text": "[Reaction][>] [E]: Add [1].\n[Reaction][>] Recycle this: Add [C].",
+   "energy": 0,
+   "power": [],
+   "set": "RUNE",
+   "number": "ORDER",
+   "rarity": "rune"
+  },
+  {
+   "id": "TEST-001",
+   "name": "Pyra, the Ember Legend",
+   "type": "legend",
+   "domains": [
+    "fury"
+   ],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "[Action][>] [E]: Give a friendly unit +1 [M] this turn.",
+   "tags": [
+    "Pyra"
+   ],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "001",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-002",
+   "name": "Pyra, Flamebrand",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 3,
+   "power": [
+    "fury"
+   ],
+   "might": 4,
+   "text": "[Assault 2]\nWhen I conquer, draw 1.",
+   "tags": [
+    "Pyra"
+   ],
+   "supertypes": [
+    "champion"
+   ],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "002",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-003",
+   "name": "Ember Recruit",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 1,
+   "power": [],
+   "might": 1,
+   "text": "[Accelerate]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "003",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-004",
+   "name": "Cinder Brawler",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 2,
+   "power": [],
+   "might": 3,
+   "text": "",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "004",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-005",
+   "name": "Ash Vanguard",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 3,
+   "power": [
+    "fury"
+   ],
+   "might": 3,
+   "text": "[Tank]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "005",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-006",
+   "name": "Flame Dancer",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 2,
+   "power": [],
+   "might": 2,
+   "text": "[Ganking]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "006",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-007",
+   "name": "Pyre Giant",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 5,
+   "power": [
+    "fury"
+   ],
+   "might": 6,
+   "text": "When I attack, deal 2 to an enemy unit here.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "007",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-008",
+   "name": "Blaze Rush",
+   "type": "spell",
+   "domains": [
+    "fury"
+   ],
+   "energy": 1,
+   "power": [
+    "fury"
+   ],
+   "might": null,
+   "text": "[Action]\nGive a friendly unit +2 [M] this turn.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "008",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-009",
+   "name": "Scorch",
+   "type": "spell",
+   "domains": [
+    "fury"
+   ],
+   "energy": 2,
+   "power": [
+    "fury"
+   ],
+   "might": null,
+   "text": "Deal 3 to a unit at a battlefield.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "009",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-010",
+   "name": "Kindle",
+   "type": "spell",
+   "domains": [
+    "fury"
+   ],
+   "energy": 1,
+   "power": [],
+   "might": null,
+   "text": "Draw 1. Channel 1 rune exhausted.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "010",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-011",
+   "name": "War Drum",
+   "type": "gear",
+   "domains": [
+    "fury"
+   ],
+   "energy": 2,
+   "power": [],
+   "might": null,
+   "text": "[E]: Give a friendly unit +1 [M] this turn.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "011",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-012",
+   "name": "Searing Bolt",
+   "type": "spell",
+   "domains": [
+    "fury"
+   ],
+   "energy": 3,
+   "power": [
+    "fury"
+   ],
+   "might": null,
+   "text": "[Reaction]\nDeal 2 to a unit at a battlefield.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "012",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-013",
+   "name": "Fire Bomber",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 3,
+   "power": [],
+   "might": 2,
+   "text": "[Deathknell][>] Deal 2 to an enemy unit here.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "013",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-014",
+   "name": "Ember Hound",
+   "type": "unit",
+   "domains": [
+    "fury"
+   ],
+   "energy": 2,
+   "power": [
+    "fury"
+   ],
+   "might": 2,
+   "text": "[Assault 1]\n[Ganking]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "014",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-020",
+   "name": "Maren, the Tide Legend",
+   "type": "legend",
+   "domains": [
+    "calm"
+   ],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "[Action][>] [E]: Give a friendly unit [Shield 2] this turn.",
+   "tags": [
+    "Maren"
+   ],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "020",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-021",
+   "name": "Maren, Tidecaller",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 3,
+   "power": [
+    "calm"
+   ],
+   "might": 3,
+   "text": "[Shield 2]\nWhen I hold, draw 1.",
+   "tags": [
+    "Maren"
+   ],
+   "supertypes": [
+    "champion"
+   ],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "021",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-022",
+   "name": "Reef Sprout",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 1,
+   "power": [],
+   "might": 1,
+   "text": "[Vision]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "022",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-023",
+   "name": "Kelp Guardian",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 2,
+   "power": [],
+   "might": 2,
+   "text": "[Shield 1]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "023",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-024",
+   "name": "Deep Warden",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 3,
+   "power": [
+    "calm"
+   ],
+   "might": 4,
+   "text": "[Backline]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "024",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-025",
+   "name": "Tide Serpent",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 4,
+   "power": [
+    "calm"
+   ],
+   "might": 5,
+   "text": "[Deflect]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "025",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-026",
+   "name": "Coral Shaman",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 2,
+   "power": [
+    "calm"
+   ],
+   "might": 2,
+   "text": "When you play me, buff a friendly unit.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "026",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-027",
+   "name": "Undertow",
+   "type": "spell",
+   "domains": [
+    "calm"
+   ],
+   "energy": 2,
+   "power": [
+    "calm"
+   ],
+   "might": null,
+   "text": "[Action]\nMove up to 2 friendly units to base.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "027",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-028",
+   "name": "Soothing Wave",
+   "type": "spell",
+   "domains": [
+    "calm"
+   ],
+   "energy": 1,
+   "power": [],
+   "might": null,
+   "text": "Heal a friendly unit. Draw 1.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "028",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-029",
+   "name": "Ebb",
+   "type": "spell",
+   "domains": [
+    "calm"
+   ],
+   "energy": 2,
+   "power": [
+    "calm"
+   ],
+   "might": null,
+   "text": "[Reaction]\nStun a unit at a battlefield.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "029",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-030",
+   "name": "Tidal Barrier",
+   "type": "spell",
+   "domains": [
+    "calm"
+   ],
+   "energy": 1,
+   "power": [
+    "calm"
+   ],
+   "might": null,
+   "text": "[Reaction]\nGive a friendly unit [Shield 3] and [Tank] this turn.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "030",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-031",
+   "name": "Pearl Compass",
+   "type": "gear",
+   "domains": [
+    "calm"
+   ],
+   "energy": 1,
+   "power": [],
+   "might": null,
+   "text": "[E]: Predict 1.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "031",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-032",
+   "name": "Tidewalker",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 3,
+   "power": [],
+   "might": 3,
+   "text": "[Ganking]",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "032",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-033",
+   "name": "Sea Drake",
+   "type": "unit",
+   "domains": [
+    "calm"
+   ],
+   "energy": 5,
+   "power": [
+    "calm"
+   ],
+   "might": 6,
+   "text": "When I defend, heal a friendly unit here.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "033",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-050",
+   "name": "Training Grounds",
+   "type": "battlefield",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "050",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-051",
+   "name": "Beacon Hill",
+   "type": "battlefield",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "When you conquer here, draw 1.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "051",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-052",
+   "name": "Old Quarry",
+   "type": "battlefield",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "Units here have +1 [M].",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "052",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-053",
+   "name": "Watchtower",
+   "type": "battlefield",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "When you hold here, draw 1.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "053",
+   "rarity": "test"
+  },
+  {
+   "id": "TEST-054",
+   "name": "Quiet Shrine",
+   "type": "battlefield",
+   "domains": [],
+   "energy": 0,
+   "power": [],
+   "might": null,
+   "text": "When you conquer here, channel 1 rune exhausted.",
+   "tags": [],
+   "supertypes": [],
+   "might_bonus": null,
+   "effect_text": "",
+   "set": "TEST",
+   "number": "054",
+   "rarity": "test"
+  }
+ ]
+}

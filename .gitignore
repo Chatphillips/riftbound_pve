@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+# Saved games and registered decks live here at runtime
+var/
+# Card images (large, downloaded by scripts/fetch_cards.py --images)
+data/images/
+.env
