@@ -107,7 +107,7 @@ class AIController:
                         loc = bf.id
                         break
             ans = {"type": "play", "object": best["object"], "location": loc}
-            if card.has_keyword("accelerate") and loc != BASE:
+            if card.has_keyword("accelerate") and loc != BASE and game.can_pay_card(p, card, {"accelerate": True}):
                 ans["accelerate"] = True
             return ans
 

@@ -131,3 +131,13 @@ def test_ai_selfplay_finishes(db):
         g.controllers = {0: AIController("hard", seed), 1: AIController("easy", seed)}
         assert g.start() is None
         assert g.winner in (0, 1) and g.turn_number < 60
+
+
+def test_failed_declared_play_keeps_hand_count(game):
+    skip_to_main(game)
+    me = game.players[0]
+    n = len(me.hand)
+    for _ in range(3):
+        drive(game, [{"type": "play", "card_id": "TEST-007"}])   # unaffordable Pyre Giant
+    assert len(me.hand) == n
+    assert all(not o.known for o in me.hand)

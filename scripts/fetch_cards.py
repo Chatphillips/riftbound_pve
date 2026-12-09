@@ -37,7 +37,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from riftbound.cards.database import card_from_json  # noqa: E402
+from riftbound.cards.parser import clean_symbols  # noqa: E402
 from riftbound.cards.schema import Domain  # noqa: E402
+
+BASIC_RUNE_TEXT = "[Reaction] [E]: Add [1].\n[Reaction] Recycle this: Add [C]."
 
 OUT = ROOT / "data" / "cards.json"
 IMG_DIR = ROOT / "data" / "images"
@@ -109,7 +112,12 @@ def normalise_power(v, domains: list[str]) -> list[str]:
         return []
     if isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().isdigit()):
         n = int(v)
-        dom = domains[0] if len(domains) == 1 else "any"
+        if not domains:
+            return []                      # colorless cards cost only energy
+        # Every card with a domain shows at least one power pip; the community
+        # API records some one-pip cards as 0 (verified against card images).
+        n = max(1, n)
+        dom = domains[0] if len(domains) == 1 else "own"   # "own" = any of the card's domains
         return [dom] * n
     out = []
     for p in as_list(v) if not isinstance(v, str) or "," in v else re.findall(r"[A-Za-z]+", v):
@@ -136,6 +144,13 @@ def normalise_type(v, supertypes: list[str]) -> str:
     return "unit"
 
 
+def _int(v):
+    try:
+        return int(str(v).strip()) if v not in (None, "", "-") else None
+    except ValueError:
+        return None
+
+
 def normalise(rec: dict) -> dict | None:
     name = pick(rec, "name")
     cid = pick(rec, "id")
@@ -143,8 +158,13 @@ def normalise(rec: dict) -> dict | None:
         return None
     supertypes = [str(s).lower() for s in as_list(pick(rec, "supertypes"))]
     domains = normalise_domains(pick(rec, "domains"))
-    typ = normalise_type(pick(rec, "type"), supertypes)
-    if "token" in supertypes or str(pick(rec, "type") or "").lower() == "token":
+    raw_type = pick(rec, "type")
+    if isinstance(raw_type, list):
+        raw_type = raw_type[0] if raw_type else None
+    if not raw_type:
+        return None  # token sheets, trackers, promos without a card type
+    typ = normalise_type(raw_type, supertypes)
+    if "token" in supertypes or str(raw_type).lower() == "token":
         return None  # tokens come from the seed file
     energy = pick(rec, "energy")
     try:
@@ -156,7 +176,9 @@ def normalise(rec: dict) -> dict | None:
         might = int(might) if might not in (None, "", "-") else None
     except (TypeError, ValueError):
         might = None
-    text = str(pick(rec, "text") or "")
+    text = clean_symbols(str(pick(rec, "text") or "")).strip()
+    if typ == "rune" and not text:
+        text = BASIC_RUNE_TEXT
     kws = as_list(pick(rec, "keywords"))
     # Some sources list keywords separately from the text; put them back in.
     for kw in kws:
@@ -175,7 +197,7 @@ def normalise(rec: dict) -> dict | None:
         "energy": energy,
         "power": normalise_power(pick(rec, "power"), domains),
         "might": might,
-        "might_bonus": pick(rec, "might_bonus"),
+        "might_bonus": _int(pick(rec, "might_bonus")),
         "text": text,
         "effect_text": str(pick(rec, "effect_text") or ""),
         "rarity": str(pick(rec, "rarity") or "").lower(),

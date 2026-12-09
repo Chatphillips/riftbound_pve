@@ -149,6 +149,8 @@ def card(card_id: str) -> dict:
 @app.post("/api/reload")
 def reload() -> dict:
     reload_db()
+    from ..ai import decks as _d
+    _d.reset_cache()
     return health()
 
 

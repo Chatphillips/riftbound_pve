@@ -22,9 +22,10 @@ the box. To play with the real cards, import the card database (next section).
 Run the tests with `python -m pytest`. Watch the AI play itself with
 `python scripts/selfplay.py 10`.
 
-## Importing the real card list
+## Card data
 
-Card text is not bundled (it is Riot's). Import it once, and again after each new set:
+`data/cards.json` holds the full card list (1,890 cards across all sets, imported from the
+community card API). Re-import after a new set is released:
 
 ```bash
 # from the community card API used by riftbound.gg
@@ -40,6 +41,21 @@ Add `--inspect` to see the raw fields of the first records if the mapping looks 
 `--images` to download card images into `data/images/`. The result is written to
 `data/cards.json`; commit it so Railway ships it. The script prints how many cards the rules
 engine understands fully ("AI playable") and how many it can only track with your help.
+
+Coverage today: all runes, about a quarter of units and spells, a fifth of gear and 50 legend
+printings parse completely. Everything else still works for *you* (the app tracks the card and
+asks you to resolve its text by hand); the AI simply never puts those cards in its deck.
+
+### AI decks
+
+The opponent picks from two kinds of deck:
+
+- **Auto decks**, built at startup from the real cards: for each legend with a playable
+  champion, a 40-card deck of fully-understood cards inside its domain identity, 12 runes and
+  3 battlefields. Sixteen legends qualify right now (Jinx, Ahri, Darius, Teemo, Yasuo, Leona,
+  Shen, Rengar, K'Sante, Jhin, ...). If a legend's own ability is not automated the AI
+  ignores it, and the deck's description says so.
+- **Demo decks** (`ember_legion`, `tidecaller`) from the built-in fan-made set.
 
 ## Playing with physical cards
 

@@ -40,6 +40,13 @@ def _norm_name(name: str) -> str:
     return re.sub(r"\s+", " ", name).strip()
 
 
+def _int_or_none(v):
+    try:
+        return int(v) if v not in (None, "", "-") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def card_from_json(d: dict) -> Card:
     doms = []
     for x in d.get("domains", []) or []:
@@ -51,6 +58,8 @@ def card_from_json(d: dict) -> Card:
         p = str(p).lower()
         if p in ("any", "a"):
             power.append(ANY_POWER)
+        elif p == "own":                      # any one of the card's own domains
+            power.append("own")
         else:
             dom = Domain.from_symbol(p) or (Domain(p) if p in Domain._value2member_map_ else None)
             if dom:
@@ -67,7 +76,7 @@ def card_from_json(d: dict) -> Card:
         domains=doms,
         cost=Cost(energy=int(d.get("energy", 0) or 0), power=power),
         might=d.get("might"),
-        might_bonus=d.get("might_bonus"),
+        might_bonus=_int_or_none(d.get("might_bonus")),
         supertypes=[s.lower() for s in d.get("supertypes", []) or []],
         tags=list(d.get("tags", []) or []),
         rarity=str(d.get("rarity", "") or ""),

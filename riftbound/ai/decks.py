@@ -34,8 +34,28 @@ for d in PRESETS.values():
     d.main = {k: v for k, v in d.main.items() if v}
 
 
+_AUTO: dict[str, DeckList] | None = None
+
+
+def all_presets(db: CardDatabase) -> dict[str, DeckList]:
+    """Built-in demo decks plus decks auto-built from the imported real cards."""
+    global _AUTO
+    if _AUTO is None:
+        from .autodeck import auto_presets
+        try:
+            _AUTO = auto_presets(db, limit=16)
+        except Exception:   # never let deck building break the app
+            _AUTO = {}
+    return {**_AUTO, **PRESETS}
+
+
+def reset_cache() -> None:
+    global _AUTO
+    _AUTO = None
+
+
 def preset(name: str, db: CardDatabase) -> DeckList:
-    deck = PRESETS[name]
+    deck = all_presets(db)[name]
     problems = validate_deck(deck, db, strict=False)
     bad = [c for c in deck.main if (card := db.get(c)) and not card.ai_playable]
     if bad:
@@ -47,7 +67,7 @@ def preset(name: str, db: CardDatabase) -> DeckList:
 
 def list_presets(db: CardDatabase) -> list[dict]:
     out = []
-    for key, d in PRESETS.items():
+    for key, d in all_presets(db).items():
         ok = True
         try:
             preset(key, db)

@@ -269,7 +269,12 @@ def execute(game: "Game", item: "ChainItem", ins: Instruction, chosen: list[int]
                                               f"{item.label}: resolve by hand (play the card, then declare it).",
                                               context={"text": ins.raw}))
         return []
-    if a in ("enter_ready", "static_might", "static_keyword", "cost_less"):
+    if a in ("empower", "disempower"):
+        for t in targets:
+            t.empowered = a == "empower"
+            game.log(f"{t.name} is {'empowered' if t.empowered else 'disempowered'}.", kind="empower", object=t.id)
+        return targets
+    if a in ("enter_ready", "enter_exhausted", "static_might", "static_keyword", "static_flag", "cost_less"):
         return []  # continuous / play-time effects handled elsewhere
     game.log(f"Unhandled effect '{a}': {ins.raw}", kind="warning")
     if not p.is_ai:

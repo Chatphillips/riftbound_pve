@@ -65,7 +65,7 @@ class Cost:
 
     def __str__(self) -> str:
         sym = "".join(
-            "[A]" if p == ANY_POWER else f"[{Domain(p).symbol}]" for p in self.power
+            "[A]" if p == ANY_POWER else "[C]" if p == "own" else f"[{Domain(p).symbol}]" for p in self.power
         )
         return f"[{self.energy}]{sym}"
 

@@ -230,6 +230,19 @@ class Game:
     def has_keyword(self, o: GameObject, kw: str) -> bool:
         return bool(self.keyword(o, kw))
 
+    def flag(self, o: GameObject, name: str) -> bool:
+        """Static text flags such as no_combat_damage (from the card or granted by others)."""
+        for src, ins in self._static_instructions("static_flag"):
+            if ins.value.get("flag") == name and self._static_applies(src, ins, o):
+                return True
+        return False
+
+    def combat_might(self, o: GameObject) -> int:
+        """What a unit contributes to combat damage (CR 467.2.a): 0 if stunned or flagged."""
+        if o.stunned or self.flag(o, "no_combat_damage"):
+            return 0
+        return max(0, self.might(o))
+
     def might(self, o: GameObject) -> int:
         if not o.is_unit or o.card.might is None:
             return 0
@@ -499,7 +512,7 @@ class Game:
             opts.append({"type": "move", "units": [o.view() for o in ready_units],
                          "destinations": self._destinations(p)})
         for o in self.board():
-            if o.controller == p.idx:
+            if o.controller == p.idx and not o.is_rune:
                 for i, ab in enumerate(self._abilities_of(o)):
                     if ab.kind == AbilityKind.ACTIVATED and self._can_activate(p, o, ab):
                         opts.append({"type": "ability", "object": o.id, "index": i, "text": ab.text,
@@ -543,7 +556,11 @@ class Game:
                 yield from self.standard_move(p, [self.obj(i) for i in ans["units"]], ans["to"])
             elif t == "play":
                 obj = self._resolve_play_object(p, ans)
-                yield from self.play_card(p, obj, ans)
+                try:
+                    yield from self.play_card(p, obj, ans)
+                except IllegalAction:
+                    self.undeclare(p, obj)
+                    raise
             elif t == "play_facedown":
                 bf = self.bf_by_id(ans["battlefield"])
                 if not bf or not bf.facedown or bf.facedown.controller != p.idx:
@@ -586,14 +603,29 @@ class Game:
             return p.champion_zone
         if p.deck_list and card.id not in p.deck_list and not p.honor_mode:
             self.log(f"Note: {card.name} is not in the registered deck list.", kind="warning", player=p.idx)
+        # Re-use an earlier declaration of the same card that never got played.
+        for o in p.hand:
+            if o.known and o.card.id == card.id and getattr(o, "_declared", False):
+                return o
         placeholder = next((o for o in p.hand if not o.known), None)
         if placeholder is not None:
             p.hand.remove(placeholder)
             placeholder.zone = Zone.GONE
         o = self._new_obj(card, p.idx, Zone.HAND)
+        o._declared = True                      # type: ignore[attr-defined]
+        o._took_placeholder = placeholder is not None   # type: ignore[attr-defined]
         p.hand.append(o)
         p.played_from_list[card.id] = p.played_from_list.get(card.id, 0) + 1
         return o
+
+    def undeclare(self, p: Player, o: GameObject) -> None:
+        """A declared physical card whose play failed goes back to being an unknown card in hand."""
+        if o in p.hand and getattr(o, "_declared", False):
+            p.hand.remove(o)
+            o.zone = Zone.GONE
+            if getattr(o, "_took_placeholder", False):
+                p.hand.append(self._new_obj(UNKNOWN_CARD, p.idx, Zone.HAND, known=False))
+            p.played_from_list[o.card.id] = max(0, p.played_from_list.get(o.card.id, 1) - 1)
 
     # ------------------------------------------------------------------ drawing / channeling
     def draw(self, p: Player, n: int, setup: bool = False) -> Gen:
@@ -669,7 +701,7 @@ class Game:
         if opts.get("from_facedown"):
             energy, power = 0, []
         # [C] placeholders for multi-domain cards: any of the card's domains.
-        power = [p_ if p_ != "own" else ANY_POWER for p_ in power]
+        power = self.power_for(p, card, power)
         if opts.get("accelerate") and card.has_keyword("accelerate"):
             energy += 1
             power.append(card.domains[0].value if len(card.domains) == 1 else ANY_POWER)
@@ -701,6 +733,19 @@ class Game:
         if ab.dependent_on and ab.dependent_on.startswith("level:"):
             return p.xp >= int(ab.dependent_on.split(":")[1])
         return not ab.dependent_on or ab.dependent_on == "empowered" and False
+
+    def power_for(self, p: Player, card: Card, power: list[str]) -> list[str]:
+        """Resolve [C] ("own": any of the card's domains) against the player's runes."""
+        out = []
+        have = {d.value for d in p.rune_domains()}
+        for x in power:
+            if x == "own":
+                doms = [d.value for d in card.domains]
+                match = [d for d in doms if d in have]
+                out.append(ANY_POWER if len(match) != 1 else match[0])
+            else:
+                out.append(x)
+        return out
 
     def can_pay_card(self, p: Player, card: Card, opts: dict | None = None) -> bool:
         e, pw = self.card_cost(p, card, None, opts)
@@ -787,7 +832,7 @@ class Game:
             chosen_ok = yield from self._choose_targets_for(item, restrict_bf=here_bf)
             if not chosen_ok:
                 raise IllegalAction(f"{card.name} has no legal targets")
-            all_targets = [self.obj(i) for ids in item.chosen.values() for i in ids]
+            all_targets = self._object_targets(item)
 
         # --- 3/4. cost ---------------------------------------------------
         energy, power = self.card_cost(p, card, obj, opts, all_targets)
@@ -859,6 +904,8 @@ class Game:
         for ab in card.abilities:
             if any(i.action == "enter_ready" for i in ab.instructions):
                 enters_ready = True
+            if any(i.action == "enter_exhausted" for i in ab.instructions):
+                enters_ready = False
         obj.exhausted = not enters_ready
         if card.is_gear and card.has_keyword("deploy") and location == BASE:
             # Deploy gear must be played to a battlefield: default to the first BF we control, else first BF.
@@ -927,7 +974,7 @@ class Game:
             return False
         if ab.cost and ab.cost.exhaust_self and o.exhausted:
             return False
-        if ab.cost and not p.honor_mode and plan_payment(p, ab.cost.energy, ab.cost.power) is None:
+        if ab.cost and not p.honor_mode and plan_payment(p, ab.cost.energy, self.power_for(p, o.card, ab.cost.power)) is None:
             return False
         if ab.trigger_condition and "battlefield" in ab.trigger_condition.lower() and not o.at_battlefield:
             return False
@@ -977,9 +1024,9 @@ class Game:
                     self._recycle_obj(o)
                 elif low.startswith("banish"):
                     self._banish(o)
-            targets = [self.obj(i) for ids in item.chosen.values() for i in ids]
+            targets = self._object_targets(item)
             extra = sum((self.keyword(t, "deflect") or 0) if t.controller != p.idx else 0 for t in targets)
-            yield from self.pay(p, ab.cost.energy, list(ab.cost.power) + [ANY_POWER] * int(extra), ab.text)
+            yield from self.pay(p, ab.cost.energy, self.power_for(p, o.card, ab.cost.power) + [ANY_POWER] * int(extra), ab.text)
         self.log(f"{p.name} activates {o.name}: {ab.text}", kind="ability", player=p.idx, object=o.id)
         # Add abilities resolve immediately (CR 430.2); others use the chain.
         if all(i.action == "add" for i in item.instructions) and item.instructions:
@@ -1089,8 +1136,13 @@ class Game:
                 obj = self._resolve_play_object(p, ans)
                 if not (obj.card.has_keyword("reaction") or obj.card.has_keyword("quick-draw")) and not p.honor_mode:
                     self.log(f"{obj.card.name} has no [Reaction]; treated as pass.", kind="error", player=player)
+                    self.undeclare(p, obj)
                     return False
-                yield from self._play_onto_chain(p, obj, ans)
+                try:
+                    yield from self._play_onto_chain(p, obj, ans)
+                except IllegalAction:
+                    self.undeclare(p, obj)
+                    raise
                 return True
             if ans["type"] == "play_facedown":
                 bf = self.bf_by_id(ans["battlefield"])
@@ -1105,7 +1157,7 @@ class Game:
                 self.apply_manual(p, ans)
                 return False
         except IllegalAction as exc:
-            self.log(f"Illegal reaction: {exc}", kind="error", player=player)
+            self.log(f"Illegal reaction: {exc}", kind="error", player=player, answer=ans)
         return False
 
     def _reaction_options(self, p: Player, action_ok: bool = False) -> list[dict]:
@@ -1122,7 +1174,7 @@ class Game:
         for bf in self.battlefields:
             if bf.facedown and bf.facedown.controller == p.idx and bf.facedown.hidden_turn < self.turn_number:
                 opts.append({"type": "play_facedown", "battlefield": bf.id})
-        sources = [o for o in self.board() if o.controller == p.idx] + ([p.legend] if p.legend else [])
+        sources = [o for o in self.board() if o.controller == p.idx and not o.is_rune] + ([p.legend] if p.legend else [])
         for o in sources:
             for i, ab in enumerate(self._abilities_of(o)):
                 if ab.kind == AbilityKind.ACTIVATED and ("reaction" in ab.permissions or
@@ -1157,7 +1209,7 @@ class Game:
             ok = yield from self._choose_targets_for(item, restrict_bf=here_bf)
             if not ok:
                 raise IllegalAction(f"{card.name} has no legal targets")
-            targets = [self.obj(i) for ids in item.chosen.values() for i in ids]
+            targets = self._object_targets(item)
         energy, power = self.card_cost(p, card, obj, opts, targets)
         yield from self.pay(p, energy, power, card.name)
         self._leave_hand(p, obj, here_bf)
@@ -1189,7 +1241,7 @@ class Game:
                     yield from self.kill(o, cause="cost")
                 elif other.lower().startswith("recycle"):
                     self._recycle_obj(o)
-            yield from self.pay(p, ab.cost.energy, list(ab.cost.power), ab.text)
+            yield from self.pay(p, ab.cost.energy, self.power_for(p, o.card, ab.cost.power), ab.text)
         self.log(f"{p.name} activates {o.name}: {ab.text}", kind="ability", player=p.idx, object=o.id)
         if all(i.action == "add" for i in item.instructions) and item.instructions:
             yield from self.execute_item(item)
@@ -1355,9 +1407,8 @@ class Game:
                 if spec is not None and spec.kind == "chain_item":
                     # counter: choose a chain item (other than self) now
                     cands = [c for c in self.chain if c is not item and
-                             (spec.owner != "enemy" or c.controller != item.controller)]
-                    if ins.value:
-                        cands = [c for c in cands if self._counterable(c, ins.value)]
+                             (spec.owner != "enemy" or c.controller != item.controller)
+                             and self._counterable(c, ins.value or {})]
                     if not cands:
                         return False
                     if len(cands) == 1:
@@ -1418,7 +1469,9 @@ class Game:
             if spec.kind in ("self", "it", "player"):
                 continue
             if spec.kind == "chain_item":
-                if not any(c.controller != controller or spec.owner != "enemy" for c in self.chain):
+                cands = [c for c in self.chain if (spec.owner != "enemy" or c.controller != controller)
+                         and self._counterable(c, ins.value or {})]
+                if not cands:
                     return False
                 continue
             if spec.count == "all" or spec.count == "any" or spec.count.startswith("up_to"):
@@ -1434,7 +1487,25 @@ class Game:
         ins = [i for ab in card.abilities if ab.kind == AbilityKind.EFFECT for i in ab.instructions]
         return self.targets_available(p.idx, None, ins)
 
+    def _object_targets(self, item: ChainItem) -> list[GameObject]:
+        """Chosen targets that are board objects (not chain items)."""
+        out = []
+        for idx, ids in item.chosen.items():
+            ins = item.instructions[idx] if idx < len(item.instructions) else None
+            if ins is not None and ins.target is not None and ins.target.kind == "chain_item":
+                continue
+            flat = [i for sub in ids for i in (sub if isinstance(sub, list) else [sub])]
+            out += [self.objects[int(i)] for i in flat if int(i) in self.objects]
+        return out
+
     def _counterable(self, c: ChainItem, limits: dict) -> bool:
+        raw = (limits or {}).get("raw", "")
+        wants_spell = "spell" in raw and "ability" not in raw
+        wants_ability = "ability" in raw and "spell" not in raw
+        if wants_spell and c.kind != "spell":
+            return False
+        if wants_ability and c.kind == "spell":
+            return False
         if c.kind != "spell" or c.source is None:
             return limits.get("max_energy") is None
         if limits.get("max_energy") is not None and c.source.card.cost.energy > limits["max_energy"]:
@@ -1718,8 +1789,13 @@ class Game:
                 if not (c.has_keyword("action") or c.has_keyword("reaction") or c.has_keyword("quick-draw")
                         or (c.has_keyword("ambush") and ans.get("location") not in (None, BASE))) and not p.honor_mode:
                     self.log(f"{c.name} has no [Action]; treated as pass.", kind="error", player=player)
+                    self.undeclare(p, obj)
                     return False
-                yield from self._play_onto_chain(p, obj, ans)
+                try:
+                    yield from self._play_onto_chain(p, obj, ans)
+                except IllegalAction:
+                    self.undeclare(p, obj)
+                    raise
             elif ans["type"] == "play_facedown":
                 bf = self.bf_by_id(ans["battlefield"])
                 if not (bf and bf.facedown and bf.facedown.controller == player and bf.facedown.hidden_turn < self.turn_number):
@@ -1740,8 +1816,8 @@ class Game:
         return True
 
     def _combat_summary(self, sd: Showdown) -> str:
-        a = sum(0 if u.stunned else max(0, self.might(u)) for u in self.units(sd.attacker, sd.bf.id))
-        d = sum(0 if u.stunned else max(0, self.might(u)) for u in self.units(sd.defender, sd.bf.id))
+        a = sum(self.combat_might(u) for u in self.units(sd.attacker, sd.bf.id))
+        d = sum(self.combat_might(u) for u in self.units(sd.defender, sd.bf.id))
         return f"attackers {a} might vs defenders {d} might"
 
     def _combat_damage_and_resolution(self, sd: Showdown) -> Gen:
@@ -1749,8 +1825,8 @@ class Game:
         attackers = self.units(sd.attacker, bf.id)
         defenders = self.units(sd.defender, bf.id)
         if attackers and defenders:
-            a_total = sum(0 if u.stunned else max(0, self.might(u)) for u in attackers)
-            d_total = sum(0 if u.stunned else max(0, self.might(u)) for u in defenders)
+            a_total = sum(self.combat_might(u) for u in attackers)
+            d_total = sum(self.combat_might(u) for u in defenders)
             self.log(f"Combat damage: attackers {a_total} vs defenders {d_total}.", kind="combat_damage")
             a_assign = yield from self._assign_damage(sd.attacker, a_total, defenders)
             d_assign = yield from self._assign_damage(sd.defender, d_total, attackers)

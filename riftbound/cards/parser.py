@@ -35,6 +35,43 @@ DEPENDENT_KEYWORDS = {"legion", "level", "empowered"}
 # normalisation
 # --------------------------------------------------------------------------
 
+# Symbols as the community card API writes them (":rb_might:" etc.) -> bracket form.
+_SOURCE_SYMBOLS = [
+    (re.compile(r"<br\s*/?>", re.I), "\n"),
+    (re.compile(r"</?[a-z]+[^>]*>", re.I), ""),            # any other html tag
+    (re.compile(r":rb_might:"), "[M]"),
+    (re.compile(r":rb_exhaust:"), "[E]"),
+    (re.compile(r":rb_energy_(\d+):"), r"[\1]"),
+    (re.compile(r":rb_rune_rainbow:"), "[A]"),
+    (re.compile(r":rb_rune_fury:"), "[R]"),
+    (re.compile(r":rb_rune_calm:"), "[G]"),
+    (re.compile(r":rb_rune_mind:"), "[B]"),
+    (re.compile(r":rb_rune_body:"), "[O]"),
+    (re.compile(r":rb_rune_chaos:"), "[P]"),
+    (re.compile(r":rb_rune_order:"), "[Y]"),
+    (re.compile(r":rb_[a-z0-9_]+:"), ""),
+    (re.compile(r"\[NO TEXT\]", re.I), ""),
+    (re.compile(r"&amp;"), "&"),
+    (re.compile(r"&nbsp;"), " "),
+    (re.compile(r"[’]"), "'"),
+]
+
+
+_BRACKET_VERBS = re.compile(r"\[(Add|Buff|Stun|Mighty|Predict|Burn|Empower|Disempower)\]", re.I)
+
+
+def clean_symbols(text: str) -> str:
+    """Rewrite source-specific markup into the bracket notation the parser reads.
+    Keeps reminder text (used by the importer so stored card text stays readable)."""
+    import html
+    text = html.unescape(text or "")
+    for rx, rep in _SOURCE_SYMBOLS:
+        text = rx.sub(rep, text)
+    # The API brackets some verbs like keywords ("[Add] [1]", "[Buff] a unit"); use plain words.
+    text = _BRACKET_VERBS.sub(lambda m: m.group(1)[0].upper() + m.group(1)[1:].lower(), text)
+    return text
+
+
 _SYMBOL_MAP = [
     (re.compile(r"\{([^{}]+)\}"), r"[\1]"),                 # {E} -> [E]
     (re.compile(r"\[(?:Exhaust|T)\]", re.I), "[E]"),
@@ -54,7 +91,7 @@ _SYMBOL_MAP = [
 
 
 def normalise(text: str) -> str:
-    text = text.replace("\r", "\n")
+    text = clean_symbols(text.replace("\r", "\n"))
     for rx, rep in _SYMBOL_MAP:
         text = rx.sub(rep, text)
     # Plain-word costs sometimes appear as "Exhaust:" rather than "[E]:".
@@ -134,6 +171,9 @@ def parse_target(s: str) -> Optional[TargetSpec]:
     if low in ("it", "that unit", "that gear", "them", "that card", "the chosen unit"):
         return TargetSpec(kind="it")
     low = re.sub(r"\s+(you|they) control$", lambda m: "", low)
+    low = re.sub(r"\bunits?, gear,? and/or runes?\b", "cards", low)
+    low = re.sub(r"\bunits? (?:and/or|or|and) gear\b", "permanents", low)
+    low = re.sub(r"\bgear (?:and/or|or|and) units?\b", "permanents", low)
     m = TARGET_RX.match(low)
     if not m:
         return None
@@ -250,6 +290,8 @@ INSTRUCTION_TEMPLATES: list[tuple[str, re.Pattern]] = [
     ("gain_xp",    re.compile(r"^(?:gain|get) (?P<amount>\d+) xp$", re.I)),
     ("ready_runes", re.compile(r"^ready (?:up to )?(?P<amount>\d+|all|your) (?:friendly )?runes$", re.I)),
     ("burn",       re.compile(rf"^burn {AMOUNT}$", re.I)),
+    ("empower",    re.compile(rf"^empower (?P<target>.+?)$", re.I)),
+    ("disempower", re.compile(rf"^disempower (?P<target>.+?)$", re.I)),
     ("play_from_hand", re.compile(r"^(?:you may )?play (?:a|an) (?P<kind>unit|gear|spell|card) from your hand(?P<ign>, ignoring its costs?)?(?: to (?P<where>.+))?$", re.I)),
 ]
 
@@ -298,7 +340,7 @@ def parse_instruction(sentence: str, card_domains: list[Domain]) -> Instruction:
             me = re.search(r"no more than \[(\d+)\]", t)
             mp = re.findall(r"no more than ((?:\[[acrgbopy]\])+)", t)
             ins.target = TargetSpec(kind="chain_item", owner="enemy" if "enemy" in t else "any")
-            ins.value = {"max_energy": int(me.group(1)) if me else None,
+            ins.value = {"raw": t, "max_energy": int(me.group(1)) if me else None,
                          "max_power": sum(len(re.findall(r"\[", x)) for x in mp) if mp else None}
             return ins
         if tgt is not None:
@@ -456,7 +498,7 @@ TRIGGER_START = re.compile(r"^(?:when|at the|the first time|once each turn, when
 PLAY_RESTRICTION = re.compile(r"^play (?:me|this) only\b", re.I)
 PASSIVE_MIGHT = re.compile(
     r"^(?P<who>(?:other )?friendly (?:\w+ )?units?(?: here| at my battlefield| at battlefields)?|units? here|i)"
-    r" (?:have|has|get|gets) (?P<sign>[+-])(?P<amt>\d+) \[M\]\s*(?P<cond>(?:while|if) .+)?$", re.I)
+    r" (?:have|has|get|gets) (?P<sign>[+-])(?P<amt>\d+) \[M\](?P<loc> here)?\s*(?P<cond>(?:while|if) .+)?$", re.I)
 PASSIVE_KEYWORD = re.compile(
     r"^(?P<who>(?:other )?friendly (?:\w+ )?units?(?: here)?|units? here|i) (?:have|has) \[(?P<kw>[A-Za-z -]+?)(?: (?P<kwval>\d+))?\]\s*(?P<cond>(?:while|if) .+)?$", re.I)
 ENTER_READY = re.compile(r"^i enter ready\b", re.I)
@@ -545,6 +587,13 @@ def parse_line(line: str, card: Card) -> list[Ability]:
         return [Ability(kind=AbilityKind.PASSIVE, text=line, manual=True,
                         instructions=[Instruction(action="raw", raw=line)])]
 
+    # "[B]: [Action] > effect" (cost written before the permission): reorder and retry
+    m = re.match(r"^(?P<cost>[^:\[]*(?:\[[^\]]+\][^:\[]*)*):\s*(?P<perm>\[(?:Action|Reaction)\])\s*>?\s*(?P<effect>.+)$", line, re.I)
+    if m and not line.lower().startswith(("[action]", "[reaction]")):
+        inner = parse_line(f"{m.group('perm')} {m.group('cost')}: {m.group('effect')}", card)
+        for ab in inner:
+            ab.text = line
+        return inner
     # 4. activated ability "COST: effect"
     m = ACTIVATED_RX.match(line)
     if m and (COST_TOKEN.search(m.group("cost")) or re.match(r"^(kill (?:this|me)|recycle (?:this|me)|banish (?:this|me)|recycle \d+ from your trash|discard \d+|spend a buff)", m.group("cost"), re.I)):
@@ -603,9 +652,23 @@ def parse_line(line: str, card: Card) -> list[Ability]:
     if ENTER_READY.match(line):
         return [Ability(kind=AbilityKind.PASSIVE, text=line,
                         instructions=[Instruction(action="enter_ready", raw=line)])]
+    if re.match(r"^(?:i|this) enters? exhausted$", line, re.I):
+        return [Ability(kind=AbilityKind.PASSIVE, text=line,
+                        instructions=[Instruction(action="enter_exhausted", raw=line)])]
+    if re.match(r"^i (?:don't|do not|can't|cannot) deal combat damage$", line, re.I):
+        return [Ability(kind=AbilityKind.PASSIVE, text=line,
+                        instructions=[Instruction(action="static_flag", value={"who": "i", "flag": "no_combat_damage"}, raw=line)])]
+    if re.match(r"^i must be assigned combat damage last$", line, re.I):
+        return [Ability(kind=AbilityKind.PASSIVE, text=line,
+                        instructions=[Instruction(action="static_keyword", raw=line,
+                                                  value={"who": "i", "keyword": "backline", "value": True})])]
+    if re.match(r"^i must be assigned combat damage first$", line, re.I):
+        return [Ability(kind=AbilityKind.PASSIVE, text=line,
+                        instructions=[Instruction(action="static_keyword", raw=line,
+                                                  value={"who": "i", "keyword": "tank", "value": True})])]
     m = PASSIVE_MIGHT.match(line)
     if m:
-        who = m.group("who").lower()
+        who = m.group("who").lower() + (m.group("loc") or "")
         amt = int(m.group("amt")) * (1 if m.group("sign") == "+" else -1)
         ins = Instruction(action="static_might", amount=amt, raw=line,
                           value={"who": who}, condition=m.group("cond"))
