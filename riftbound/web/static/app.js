@@ -76,7 +76,7 @@ function unitNode(o) {
   const n = el('div', {
     class: `unit ${mine ? 'mine' : 'theirs'} ${o.exhausted ? 'exhausted' : ''} ${o.stunned ? 'stunned' : ''}`
       + ` ${o.type === 'gear' ? 'gear' : ''} ${state.selected.has(o.id) ? 'selected' : ''}`,
-    title: o.text || '',
+    'data-card': o.card_id, 'data-img': o.image || '',
     onclick: () => onUnitClick(o),
   },
     el('div', {}, o.name, ' ',
@@ -116,17 +116,23 @@ function renderBoard() {
   fill('#ai-base', g.board.filter(o => o.controller === g.ai && o.location === 'base' && o.type !== 'rune' && !o.attached_to));
   // legends sit in the base too
   for (const [sel, p] of [['#my-base', me], ['#ai-base', ai]]) {
-    if (p.legend) $(sel + ' .units').prepend(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'} gear`, title: p.legend.text }, el('div', {}, '⚜ ', p.legend.name), el('span', { class: 'kw' }, 'Legend')));
-    if (p.champion_zone) $(sel + ' .units').append(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'}`, style: 'opacity:.7', title: p.champion_zone.text }, el('div', {}, '♛ ', p.champion_zone.name), el('span', { class: 'kw' }, 'champion zone')));
+    if (p.legend) $(sel + ' .units').prepend(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'} gear`, 'data-card': p.legend.card_id, 'data-img': p.legend.image || '', onclick: () => showCard(p.legend.card_id) }, el('div', {}, '⚜ ', p.legend.name), el('span', { class: 'kw' }, 'Legend')));
+    if (p.champion_zone) $(sel + ' .units').append(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'}`, style: 'opacity:.7', 'data-card': p.champion_zone.card_id, 'data-img': p.champion_zone.image || '', onclick: () => showCard(p.champion_zone.card_id) }, el('div', {}, '♛ ', p.champion_zone.name), el('span', { class: 'kw' }, 'champion zone')));
   }
 
   // battlefields
   const bfs = $('#battlefields'); bfs.innerHTML = '';
   for (const bf of g.battlefields) {
     const cls = `zone bf ${bf.controller !== null ? 'controlled-' + (bf.controller === g.human ? 0 : 1) : ''} ${bf.contested_by !== null ? 'contested' : ''}`;
+    const art = bf.image
+      ? el('img', { class: 'bfart', src: bf.image, alt: '', loading: 'lazy' })
+      : el('div', { class: 'bfart noart' }, '⚑');
     const z = el('div', { class: cls, 'data-bf': bf.id },
-      el('h3', {}, bf.name, bf.controller !== null ? ` — ${g.players[bf.controller].name}` : '', bf.facedown ? ' 🂠' : ''),
-      el('div', { class: 'bftext' }, bf.text || ''),
+      el('div', { class: 'bfhead', 'data-card': bf.card_id, 'data-img': bf.image || '', onclick: () => showCard(bf.card_id) },
+        art,
+        el('div', {},
+          el('h3', {}, bf.name, bf.controller !== null ? ` — ${g.players[bf.controller].name}` : '', bf.facedown ? ' 🂠' : ''),
+          el('div', { class: 'bftext' }, bf.text || ''))),
       el('div', { class: 'units' }));
     const units = z.querySelector('.units');
     g.board.filter(o => o.location === bf.id && !o.attached_to && o.type !== 'rune').forEach(u => units.append(unitNode(u)));
@@ -251,7 +257,7 @@ const PROMPTS = {
     const confirm = el('button', { class: 'primary', disabled: p.min > 0 ? '' : null, onclick: () => sendAnswer([...chosen]) }, p.max === 1 ? 'Choose' : `Confirm (${p.min}-${p.max})`);
     for (const o of p.options) {
       const label = o.name !== undefined ? `${o.name}${o.might !== undefined ? ` (${o.might}M)` : ''}${o.controller !== undefined ? (o.controller === state.game.human ? ' – yours' : ' – enemy') : ''}` : String(o.id);
-      const b = el('button', { class: 'opt', onclick: () => {
+      const b = el('button', { class: 'opt', 'data-card': o.card_id || '', 'data-img': o.image || '', onclick: () => {
         if (p.max === 1) { sendAnswer([o.id]); return; }
         if (chosen.has(o.id)) chosen.delete(o.id); else if (chosen.size < p.max) chosen.add(o.id);
         b.classList.toggle('chosen', chosen.has(o.id));
@@ -387,8 +393,8 @@ async function recognizeText(text) {
   if (!matches.length) { box.append(el('div', { class: 'muted small' }, 'No match. Try the collector number.')); return; }
   for (const m of matches) {
     const c = m.card;
-    box.append(el('div', { class: 'item', onclick: () => closePicker(c.id) },
-      el('span', {}, `${c.name} `, el('span', { class: 'muted' }, c.cost + (c.might !== null && c.might !== undefined ? ` ${c.might}M` : ''))),
+    box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', onclick: () => closePicker(c.id) },
+      el('span', {}, c.image ? el('img', { class: 'thumb', src: c.image, alt: '', loading: 'lazy' }) : '', `${c.name} `, el('span', { class: 'muted' }, c.cost + (c.might !== null && c.might !== undefined ? ` ${c.might}M` : ''))),
       el('span', { class: 'score' }, `${c.number || c.id} · ${Math.round(m.score)}% ${m.how}`)));
   }
 }
@@ -555,9 +561,75 @@ async function resumeFromHash() {
 }
 
 // ----------------------------------------------------------------------------
+// card preview on hover (desktop) / long-press (touch)
+//
+// Any element with data-card="<card id>" gets a floating preview. If the
+// element also has data-img we show the image straight away; otherwise we
+// fetch /api/cards/{id} and show the name + text (demo cards have no art).
+// ----------------------------------------------------------------------------
+const preview = {
+  box: null, timer: null, current: null, cache: {},
+  init() {
+    this.box = el('div', { id: 'card-preview', hidden: '' });
+    document.body.append(this.box);
+    document.addEventListener('mouseover', (ev) => {
+      const t = ev.target.closest('[data-card]');
+      if (!t || t === this.current) return;
+      this.showFor(t, ev);
+    });
+    document.addEventListener('mouseout', (ev) => {
+      const t = ev.target.closest('[data-card]');
+      if (t && !t.contains(ev.relatedTarget)) this.hide();
+    });
+    document.addEventListener('mousemove', (ev) => { if (!this.box.hidden) this.place(ev.clientX, ev.clientY); });
+    // touch: press and hold ~400ms
+    document.addEventListener('touchstart', (ev) => {
+      const t = ev.target.closest('[data-card]');
+      if (!t) return;
+      const touch = ev.touches[0];
+      this.timer = setTimeout(() => { this.showFor(t, touch); this.place(touch.clientX, touch.clientY, true); }, 400);
+    }, { passive: true });
+    for (const evn of ['touchend', 'touchmove', 'touchcancel']) {
+      document.addEventListener(evn, () => { clearTimeout(this.timer); if (evn !== 'touchmove') setTimeout(() => this.hide(), 1200); }, { passive: true });
+    }
+    document.addEventListener('scroll', () => this.hide(), true);
+  },
+  async showFor(target, ev) {
+    const id = target.dataset.card;
+    if (!id) return;
+    this.current = target;
+    const img = target.dataset.img;
+    this.box.innerHTML = '';
+    if (img) {
+      this.box.append(el('img', { src: img, alt: '' }));
+    } else {
+      let c = this.cache[id];
+      if (!c) { try { c = this.cache[id] = await api(`/api/cards/${encodeURIComponent(id)}`); } catch (e) { return; } }
+      if (this.current !== target) return;
+      this.box.append(el('div', { class: 'ptext' },
+        el('b', {}, c.name), ' ', el('span', { class: 'muted' }, c.cost + (c.might !== null ? ` · ${c.might}M` : '')),
+        el('div', { style: 'white-space:pre-line;margin-top:.3rem' }, c.text || '(no text)')));
+    }
+    this.box.hidden = false;
+    if (ev) this.place(ev.clientX, ev.clientY);
+  },
+  place(x, y, touch = false) {
+    const w = 260, h = 364, pad = 16;
+    let left = x + pad, top = y + pad;
+    if (left + w > window.innerWidth) left = x - w - pad;
+    if (top + h > window.innerHeight) top = Math.max(4, window.innerHeight - h - 4);
+    if (touch) { left = Math.max(4, (window.innerWidth - w) / 2); top = Math.max(4, y - h - 24); }
+    this.box.style.left = `${Math.max(4, left)}px`;
+    this.box.style.top = `${top}px`;
+  },
+  hide() { this.box.hidden = true; this.current = null; },
+};
+
+// ----------------------------------------------------------------------------
 // wiring
 // ----------------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', async () => {
+  preview.init();
   for (const b of document.querySelectorAll('[data-nav]')) b.addEventListener('click', () => showScreen(b.dataset.nav));
   $('#deck-demo').onclick = () => { $('#deck-text').value = DEMO_DECK; $('#deck-name').value = 'Ember Legion (demo)'; };
   $('#deck-preview').onclick = async () => {
@@ -607,8 +679,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     t = setTimeout(async () => {
       const { cards } = await api(`/api/cards?q=${encodeURIComponent(ev.target.value)}`);
       const box = $('#card-results'); box.innerHTML = '';
-      for (const c of cards) box.append(el('div', { class: 'item', onclick: () => showCard(c.id) },
-        el('span', {}, `${c.name} `, el('span', { class: 'muted' }, `${c.cost}${c.might !== null ? ` ${c.might}M` : ''} · ${c.type}`)),
+      for (const c of cards) box.append(el('div', { class: 'item', 'data-card': c.id, 'data-img': c.image || '', onclick: () => showCard(c.id) },
+        el('span', {}, c.image ? el('img', { class: 'thumb', src: c.image, alt: '', loading: 'lazy' }) : '', `${c.name} `, el('span', { class: 'muted' }, `${c.cost}${c.might !== null ? ` ${c.might}M` : ''} · ${c.type}`)),
         el('span', { class: 'score' }, (c.id) + (c.ai_playable ? '' : ' · manual'))));
     }, 200);
   });

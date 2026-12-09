@@ -214,7 +214,9 @@ def new_game(body: NewGame) -> dict:
         raise HTTPException(400, f"bad AI preset: {exc}")
     seed = body.seed if body.seed is not None else secrets.randbelow(1 << 30)
     first = None if body.human_first is None else (0 if body.human_first else 1)
-    game = Game(db, [human_deck, ai_deck], ["human", "ai"], names=[body.player_name, ai_deck.name],
+    legend = db.get(ai_deck.legend_id)
+    ai_name = (legend.name.split(",")[0] if legend else ai_deck.name) + " (AI)"
+    game = Game(db, [human_deck, ai_deck], ["human", "ai"], names=[body.player_name, ai_name],
                 seed=seed, first_player=first, honor_mode=body.honor_mode)
     game.controllers = {1: AIController(body.difficulty, seed)}
     gid = secrets.token_urlsafe(6)
