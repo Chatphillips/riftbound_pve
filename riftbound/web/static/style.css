@@ -122,3 +122,4 @@ img.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4re
 .vb-help ul { margin: .3rem 0 0 1rem; padding: 0; }
 .vb-help li { margin: .15rem 0; }
 .unit.spoken { outline: 2px solid #f9a825; }
+.build { font-weight: normal; font-size: .6em; vertical-align: middle; opacity: .6; }

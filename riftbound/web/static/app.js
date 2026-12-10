@@ -677,7 +677,12 @@ const voice = {
       mic.textContent = '🎤 n/a';
       $('#vb-transcript').textContent = 'This browser has no speech recognition (use Chrome, Edge or Safari). You can still type commands.';
     }
-    mic.onclick = () => { this.armed = true; this.toggle(); };
+    mic.onclick = () => {
+      this.armed = true;
+      try { this.toggle(); }
+      catch (e) { $('#vb-transcript').textContent = 'Voice error: ' + (e.message || e); console.error(e); }
+    };
+    console.log('riftbound app.js loaded; speech recognition:', !!SR, 'secure context:', window.isSecureContext);
     document.addEventListener('pointerdown', () => { this.armed = true; }, { once: true });
     document.addEventListener('keydown', () => { this.armed = true; }, { once: true });
     if (SR && !window.isSecureContext) {

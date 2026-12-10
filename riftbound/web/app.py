@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -36,6 +36,22 @@ app = FastAPI(title="Riftbound PvE", version="0.1")
 GAMES: dict[str, dict[str, Any]] = {}
 LOCK = threading.Lock()
 MAX_GAMES = int(os.environ.get("RIFTBOUND_MAX_GAMES", "50"))
+
+
+def _build_id() -> str:
+    """Short stamp that changes with every deploy, used to cache-bust app.js/style.css
+    and shown in the page so you can tell which version a browser is running."""
+    import hashlib
+    sha = os.environ.get("RAILWAY_GIT_COMMIT_SHA") or os.environ.get("SOURCE_COMMIT") or ""
+    h = hashlib.sha1(sha.encode())
+    for name in ("app.js", "style.css", "index.html"):
+        f = STATIC / name
+        if f.exists():
+            h.update(f.read_bytes())
+    return h.hexdigest()[:8]
+
+
+BUILD = _build_id()
 
 
 # ----------------------------------------------------------------------------- models
@@ -137,7 +153,7 @@ def _human_deck(body: NewGame) -> DeckList:
 @app.get("/api/health")
 def health() -> dict:
     db = get_db()
-    return {"ok": True, "cards": len(db.cards), "games": len(GAMES)}
+    return {"ok": True, "cards": len(db.cards), "games": len(GAMES), "build": BUILD}
 
 
 @app.get("/api/cards")
@@ -331,8 +347,23 @@ def options(gid: str) -> dict:
 
 # ----------------------------------------------------------------------------- static UI
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def index() -> HTMLResponse:
+    # Inject the build stamp into the asset URLs so a new deploy is never served
+    # from a browser's cached copy of the old script.
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = html.replace("/static/app.js", f"/static/app.js?v={BUILD}") \
+               .replace("/static/style.css", f"/static/style.css?v={BUILD}") \
+               .replace("__BUILD__", BUILD)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
+@app.middleware("http")
+async def _no_stale_assets(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        # Always revalidate: the ?v= stamp makes fresh copies, this stops stale ones.
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
