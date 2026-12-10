@@ -116,9 +116,34 @@ asked before anything is applied. With **Narrate the AI's turn** on, the page
 reads out what the AI did and the question it is asking you, so a whole game
 can be played without looking at the screen.
 
+### Better ears: OpenAI transcription
+
+The browser's own recogniser is free but knows nothing about Riftbound, so
+card names come out mangled. Two things help:
+
+1. **Phonetic matching** (always on): what was heard is matched against your
+   deck by sound as well as spelling, so "wheeled her of water" still finds
+   Wielder of Water and "stall wart pour oh" finds Stalwart Poro. The browser's
+   alternative guesses are all sent and the first one the game understands wins.
+2. **OpenAI transcription** (optional): set `OPENAI_API_KEY` on the server
+   (Railway → Variables) and the page switches its "Ears" to OpenAI. The
+   browser records short clips and the server sends them to
+   `gpt-4o-mini-transcribe` together with a prompt listing every card in your
+   deck, the battlefields in play and the game's own vocabulary, which is what
+   makes the model hear "Wielder of Water" as written. Use it hands-free
+   (press Listen; a pause ends each clip) or hold **Hold to talk** / the space
+   bar while you speak. The card picker's microphone uses it too.
+   `RIFTBOUND_STT_MODEL` picks another model (`whisper-1` works; its prompt
+   window is short, so the card names are trimmed). Audio only leaves your
+   machine when this is configured; the browser engine stays as the fallback.
+   Cost is a fraction of a cent per command.
+
 API: `POST /api/games/{id}/voice {"text": "..."}` returns the plan, what to
 say, and the new state when it was applied; `POST /api/games/{id}/voice/execute
 {"plan": ...}` applies a plan that was returned for confirmation.
+`POST /api/games/{id}/transcribe` (multipart `file`, optional `run`/`execute`)
+transcribes a clip and, by default, runs it as a command. `GET /api/stt` says
+whether server-side transcription is configured.
 
 ## Deploying on Railway
 

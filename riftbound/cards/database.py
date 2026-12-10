@@ -35,6 +35,31 @@ DATA_DIR = Path(os.environ.get("RIFTBOUND_DATA_DIR", Path(__file__).resolve().pa
 _TRAILING_ID_RX = re.compile(r"\(?\b([A-Za-z]{2,4}-[A-Za-z0-9]{1,6})\b\)?\s*$")
 
 
+_PHON_RULES = [
+    (r"ph", "f"), (r"ck", "k"), (r"wr", "r"), (r"^kn", "n"), (r"gh", ""), (r"wh", "w"),
+    (r"c(?=[eiy])", "s"), (r"c", "k"), (r"q", "k"), (r"x", "ks"), (r"z", "s"), (r"th", "t"),
+    (r"sh", "x"), (r"ch", "x"), (r"dg", "j"), (r"tion", "xn"), (r"y", "i"),
+]
+
+
+def phonetic(text: str) -> str:
+    """A cheap "sounds like" key: consonant skeleton per word (first vowel kept).
+
+    Not a real metaphone, but enough that what speech-to-text mishears
+    ("stall wart pour oh") scores close to the card it meant ("stalwart poro").
+    """
+    out = []
+    for word in re.findall(r"[a-z]+", (text or "").lower()):
+        w = word
+        for rx, rep in _PHON_RULES:
+            w = re.sub(rx, rep, w)
+        w = re.sub(r"(.)\1+", r"\1", w)              # collapse doubles
+        head, tail = w[:1], w[1:]
+        tail = re.sub(r"[aeiouh]", "", tail)           # drop later vowels
+        out.append(head + tail)
+    return "".join(out)
+
+
 def _norm_name(name: str) -> str:
     """Names are matched loosely: 'Jinx - Demolitionist' == 'Jinx, Demolitionist'."""
     name = name.lower().replace("’", "'")
@@ -174,7 +199,9 @@ class CardDatabase:
         """Fuzzy name search (used by the scanner / voice / typed input).
 
         ``candidates`` restricts matching to e.g. the registered physical deck,
-        which makes even poor OCR output land on the right card.
+        which makes even poor OCR output land on the right card. Spelling and
+        a rough "sounds like" form are both scored, so speech-to-text slips
+        such as "wielder of water" -> "wheeled her of water" still land.
         """
         pool = list(candidates) if candidates is not None else list(self.cards.values())
         if not pool:
@@ -186,9 +213,19 @@ class CardDatabase:
             if key not in names or len(c.id) < len(names[key].id):
                 names[key] = c
         q = _norm_name(query)
-        results = process.extract(q, list(names.keys()), scorer=fuzz.WRatio, limit=limit,
-                                  score_cutoff=score_cutoff)
-        return [(names[name], score) for name, score, _ in results]
+        qp = phonetic(q)
+        scored: dict[str, float] = {}
+        for name, score, _ in process.extract(q, list(names.keys()), scorer=fuzz.WRatio, limit=None,
+                                              score_cutoff=max(0, score_cutoff - 25)):
+            scored[name] = score
+        if qp:
+            for name in names:
+                sp = fuzz.ratio(qp, phonetic(name))
+                # a phonetic hit counts a little less than the same spelled score
+                if sp - 4 > scored.get(name, 0):
+                    scored[name] = sp - 4
+        results = sorted(((n, s) for n, s in scored.items() if s >= score_cutoff), key=lambda x: -x[1])
+        return [(names[name], score) for name, score in results[:limit]]
 
     def units(self) -> list[Card]:
         return [c for c in self.cards.values() if c.type == CardType.UNIT and not c.is_token]

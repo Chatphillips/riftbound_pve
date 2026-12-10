@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -28,6 +28,7 @@ from ..engine.game import Game, IllegalAction
 from ..physical import storage
 from ..physical.decktext import parse_deck_text
 from ..physical.recognizer import Recognizer
+from ..physical import transcribe as stt
 from ..physical.voice import Plan, VoiceInterpreter, apply_plan
 
 STATIC = Path(__file__).parent / "static"
@@ -306,19 +307,78 @@ def voice(gid: str, body: VoiceIn) -> dict:
     confirmation or disambiguation. Returns the plan, what to say back, and the
     new state when something was applied."""
     entry = _game(gid)
-    game: Game = entry["game"]
     with LOCK:
-        plan = VoiceInterpreter(game, entry["human"], entry["recognizer"]).interpret(body.text)
-        out: dict[str, Any] = {"plan": plan.view(), "say": plan.say, "applied": False, "errors": []}
-        if plan.kind in ("answer", "manual") and body.execute and (body.force or not plan.confirm):
-            try:
-                res = apply_plan(game, entry["human"], entry["recognizer"], plan)
-            except IllegalAction as exc:
-                res = {"applied": False, "say": f"Couldn't: {exc}", "errors": [str(exc)]}
-            out.update(res)
-        if out["applied"] or plan.kind == "ui":
-            out["state"] = _state(entry)
+        out = _run_voice(entry, body.text, execute=body.execute, force=body.force)
     return out
+
+
+def _run_voice(entry: dict[str, Any], text: str, execute: bool = True, force: bool = False) -> dict:
+    """Interpret ``text`` (several alternatives may come one per line: the
+    first one the game understands wins) and apply it when allowed."""
+    game: Game = entry["game"]
+    vi = VoiceInterpreter(game, entry["human"], entry["recognizer"])
+    alts = [a.strip() for a in (text or "").splitlines() if a.strip()] or [""]
+    plan = vi.interpret(alts[0])
+    for alt in alts[1:]:
+        if plan.kind != "none" or plan.choices:
+            break
+        cand = vi.interpret(alt)
+        if cand.kind != "none" or cand.choices:
+            plan = cand
+    out: dict[str, Any] = {"plan": plan.view(), "say": plan.say, "heard": plan.heard, "applied": False, "errors": []}
+    if plan.kind in ("answer", "manual") and execute and (force or not plan.confirm):
+        try:
+            res = apply_plan(game, entry["human"], entry["recognizer"], plan)
+        except IllegalAction as exc:
+            res = {"applied": False, "say": f"Couldn't: {exc}", "errors": [str(exc)]}
+        out.update(res)
+    if out["applied"] or plan.kind == "ui":
+        out["state"] = _state(entry)
+    return out
+
+
+@app.get("/api/stt")
+def stt_info() -> dict:
+    """Is server-side speech-to-text (OpenAI) configured?"""
+    return {"available": stt.available(), "model": stt.model_name() if stt.available() else None}
+
+
+def _stt_prompt(entry: dict[str, Any]) -> str:
+    game: Game = entry["game"]
+    rec: Recognizer = entry["recognizer"]
+    names = [c.name for c in rec.deck]
+    for p in game.players:
+        if p.legend:
+            names.append(p.legend.name)
+    names += [b.name for b in game.battlefields]
+    names += [o.name for o in game.board() if not o.is_rune]
+    return stt.build_prompt(names, extra=stt.GAME_WORDS)
+
+
+@app.post("/api/games/{gid}/transcribe")
+async def transcribe_clip(gid: str, file: UploadFile = File(...), run: bool = Form(True),
+                          execute: bool = Form(True)) -> dict:
+    """One short audio clip from the browser -> text (biased towards this game's
+    card names) -> optionally straight into the voice command handler."""
+    entry = _game(gid)
+    if not stt.available():
+        raise HTTPException(503, "server-side speech-to-text is not configured (set OPENAI_API_KEY)")
+    audio = await file.read()
+    prompt = _stt_prompt(entry)
+    try:
+        text = await _to_thread(stt.transcribe, audio, file.filename or "clip.webm", prompt)
+    except stt.TranscriptionError as exc:
+        raise HTTPException(502, str(exc))
+    out: dict[str, Any] = {"text": text}
+    if run and text:
+        with LOCK:
+            out.update(_run_voice(entry, text, execute=execute))
+    return out
+
+
+async def _to_thread(fn, *args):
+    import asyncio
+    return await asyncio.to_thread(fn, *args)
 
 
 @app.post("/api/games/{gid}/voice/execute")

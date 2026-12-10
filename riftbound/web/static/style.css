@@ -123,3 +123,5 @@ img.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4re
 .vb-help li { margin: .15rem 0; }
 .unit.spoken { outline: 2px solid #f9a825; }
 .build { font-weight: normal; font-size: .6em; vertical-align: middle; opacity: .6; }
+#vb-ptt.listening { background: #c62828; }
+#vb-engine { font: inherit; }

@@ -98,7 +98,8 @@
   <!-- Voice bar: the main way to play. Everything below it still works by hand. -->
   <div id="voicebar" class="card-box voicebar">
     <div class="row">
-      <button id="vb-mic" class="primary mic" title="Toggle listening (shortcut: V)">🎤 Listen</button>
+      <button id="vb-mic" class="primary mic" title="Toggle hands-free listening (shortcut: V)">🎤 Listen</button>
+      <button id="vb-ptt" class="mic" title="Hold while you speak (or hold the space bar)" hidden>🎙 Hold to talk</button>
       <input id="vb-text" placeholder="…or type a command: play poro to the peak / move all to base / end turn" autocomplete="off">
       <button id="vb-send" title="Send the typed command">↵</button>
     </div>
@@ -109,6 +110,12 @@
       <label><input type="checkbox" id="vb-speak" checked> Speak replies</label>
       <label><input type="checkbox" id="vb-narrate" checked> Narrate the AI's turn</label>
       <label><input type="checkbox" id="vb-confirm-all"> Confirm every action</label>
+      <label title="Browser: free, built in, weak on card names. OpenAI: server-side transcription that is told your deck's card names (needs OPENAI_API_KEY on the server).">Ears
+        <select id="vb-engine">
+          <option value="browser">browser</option>
+          <option value="openai">OpenAI (knows your cards)</option>
+        </select>
+      </label>
       <details class="vb-help">
         <summary>What can I say?</summary>
         <ul>

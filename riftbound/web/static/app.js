@@ -429,11 +429,40 @@ function buildKeypad() {
 }
 
 // --- voice: the browser's built-in speech recognition (Chrome, Safari, Edge).
-function startVoice() {
+async function startVoice() {
+  if (voice.engine === 'openai') {
+    // record until you pause, transcribe on the server, feed the text to the picker
+    $('#picker-status').textContent = 'Listening (OpenAI)… say the card name, then pause.';
+    if (!(await voice.openMic())) return;
+    voice.beginClip();
+    const buf = new Float32Array(voice.analyser.fftSize);
+    let quiet = 0, started = performance.now();
+    const tick = setInterval(async () => {
+      voice.analyser.getFloatTimeDomainData(buf);
+      let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      quiet = rms < 0.02 ? quiet + 50 : 0;
+      const long = performance.now() - started > 6000;
+      if ((quiet > 900 && performance.now() - started > 1200) || long) {
+        clearInterval(tick);
+        const rec = voice.recorder; voice.recorder = null; voice.talking = false;
+        if (!rec) return;
+        rec.onstop = async () => {
+          const blob = new Blob(voice.chunks, { type: rec.mimeType || 'audio/webm' }); voice.chunks = [];
+          const text = await voice.sendClip(blob, false);
+          if (!voice.listening) voice.stopRecording();
+          if (text) { $('#picker-input').value = text; $('#picker-status').textContent = `Heard: "${text}"`; recognizeText(text); }
+          else $('#picker-status').textContent = 'Heard nothing.';
+        };
+        rec.stop();
+      }
+    }, 50);
+    return;
+  }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { $('#picker-status').textContent = 'Speech recognition is not available in this browser.'; return; }
   const rec = new SR();
-  rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 3;
+  rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 5;
   $('#picker-status').textContent = 'Listening… say the card name.';
   rec.onresult = (ev) => {
     // Try each alternative the browser heard; the server picks the best card.
@@ -663,6 +692,12 @@ const voice = {
   armed: false,         // the user has clicked/typed: browsers allow speech output only after that
   speakTimer: null,     // watchdog so a stuck utterance can never block the microphone
   netErrors: 0,
+  // --- server-side ears (OpenAI transcription, see riftbound/physical/transcribe.py) ---
+  engine: 'browser',    // 'browser' = Web Speech API, 'openai' = record clips, server transcribes
+  sttAvailable: false,
+  stream: null,         // microphone MediaStream while the OpenAI engine listens
+  audioCtx: null, analyser: null, vadTimer: null,
+  recorder: null, chunks: [], talking: false, silentSince: 0, speechSince: 0, ptt: false,
 
   // --- settings (persisted) ---
   get speakOn() { return $('#vb-speak').checked; },
@@ -683,6 +718,24 @@ const voice = {
       catch (e) { $('#vb-transcript').textContent = 'Voice error: ' + (e.message || e); console.error(e); }
     };
     console.log('riftbound app.js loaded; speech recognition:', !!SR, 'secure context:', window.isSecureContext);
+    // which ears to use
+    const sel = $('#vb-engine');
+    sel.addEventListener('change', () => { localStorage.setItem('riftbound.vb-engine', sel.value); this.setEngine(sel.value); });
+    api('/api/stt').then(info => {
+      this.sttAvailable = !!info.available;
+      sel.querySelector('option[value=openai]').disabled = !this.sttAvailable;
+      const saved = localStorage.getItem('riftbound.vb-engine');
+      this.setEngine(this.sttAvailable && saved !== 'browser' ? 'openai' : 'browser');
+    }).catch(() => this.setEngine('browser'));
+    // push-to-talk: hold the button or the space bar
+    const ptt = $('#vb-ptt');
+    const down = (ev) => { ev.preventDefault(); this.armed = true; this.pttStart(); };
+    const up = (ev) => { ev.preventDefault(); this.pttStop(); };
+    ptt.addEventListener('pointerdown', down); ptt.addEventListener('pointerup', up); ptt.addEventListener('pointerleave', up);
+    document.addEventListener('keydown', (ev) => {
+      if (ev.code === 'Space' && !ev.repeat && this.engine === 'openai' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !$('#screen-game').hidden) { ev.preventDefault(); this.armed = true; this.pttStart(); }
+    });
+    document.addEventListener('keyup', (ev) => { if (ev.code === 'Space' && this.ptt) { ev.preventDefault(); this.pttStop(); } });
     document.addEventListener('pointerdown', () => { this.armed = true; }, { once: true });
     document.addEventListener('keydown', () => { this.armed = true; }, { once: true });
     if (SR && !window.isSecureContext) {
@@ -701,9 +754,26 @@ const voice = {
     }
   },
 
+  setEngine(engine) {
+    const wasListening = this.listening;
+    if (wasListening) this.stop();
+    this.engine = engine;
+    $('#vb-engine').value = engine;
+    $('#vb-ptt').hidden = engine !== 'openai';
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const mic = $('#vb-mic');
+    mic.disabled = engine === 'browser' && !SR;
+    mic.textContent = mic.disabled ? '🎤 n/a' : '🎤 Listen';
+    if (engine === 'openai') $('#vb-transcript').textContent = 'OpenAI ears: press Listen for hands-free, or hold “Hold to talk” / the space bar while you speak.';
+    else if (!SR) $('#vb-transcript').textContent = 'This browser has no speech recognition (use Chrome, Edge or Safari). You can still type commands.';
+    else $('#vb-transcript').textContent = 'Press Listen and talk. Say “help” for what you can say.';
+    if (wasListening) this.start();
+  },
+
   toggle() { if (this.listening) this.stop(); else this.start(); },
 
   start() {
+    if (this.engine === 'openai') return this.startRecording();
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
     // Anything still being read out must not hold the microphone hostage.
@@ -722,19 +792,160 @@ const voice = {
     $('#vb-mic').classList.remove('listening');
     $('#vb-mic').textContent = '🎤 Listen';
     if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+    this.stopRecording();
+  },
+
+  // ---- OpenAI engine: capture the microphone, cut it into phrases, send each ----
+  async openMic() {
+    if (this.stream) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $('#vb-transcript').textContent = 'This browser cannot record audio (needs https and a modern browser).';
+      return false;
+    }
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      $('#vb-transcript').textContent = 'Microphone access was denied: ' + (e.message || e) + '. Allow it in the browser and try again.';
+      return false;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    this.audioCtx = new AC();
+    const src = this.audioCtx.createMediaStreamSource(this.stream);
+    this.analyser = this.audioCtx.createAnalyser();
+    this.analyser.fftSize = 1024;
+    src.connect(this.analyser);
+    return true;
+  },
+
+  mimeType() {
+    if (!window.MediaRecorder) return '';
+    for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+      if (MediaRecorder.isTypeSupported(t)) return t;
+    }
+    return '';
+  },
+
+  async startRecording() {
+    if (!(await this.openMic())) return;
+    this.listening = true;
+    $('#vb-mic').classList.add('listening');
+    $('#vb-mic').textContent = '🎤 Listening';
+    $('#vb-transcript').textContent = 'Listening (OpenAI) — speak a command, pause, and it is sent.';
+    if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
+    // A tiny voice-activity detector: loudness above a floor starts a clip,
+    // ~0.8 s of quiet ends it. Hands-free, no button.
+    const buf = new Float32Array(this.analyser.fftSize);
+    let floor = 0.01;
+    clearInterval(this.vadTimer);
+    this.vadTimer = setInterval(() => {
+      if (!this.listening || this.ptt) return;
+      this.analyser.getFloatTimeDomainData(buf);
+      let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      if (!this.talking) floor = Math.min(0.05, floor * 0.95 + rms * 0.05 + 0.002);   // adapt to room noise
+      const now = performance.now();
+      if (this.speaking) { if (this.talking) this.discardClip(); return; }       // don't record ourselves
+      if (rms > Math.max(0.02, floor * 2.5)) {
+        this.silentSince = 0;
+        if (!this.talking) this.beginClip();
+      } else if (this.talking) {
+        if (!this.silentSince) this.silentSince = now;
+        else if (now - this.silentSince > 800) this.endClip();
+      }
+      if (this.talking && now - this.speechSince > 12000) this.endClip();       // never record forever
+    }, 50);
+  },
+
+  beginClip() {
+    const type = this.mimeType();
+    try { this.recorder = new MediaRecorder(this.stream, type ? { mimeType: type } : undefined); }
+    catch (e) { $('#vb-transcript').textContent = 'Cannot record audio here: ' + (e.message || e); this.stop(); return; }
+    this.chunks = [];
+    this.recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) this.chunks.push(ev.data); };
+    this.recorder.start();
+    this.talking = true; this.speechSince = performance.now(); this.silentSince = 0;
+    $('#vb-transcript').innerHTML = '<span class="interim">… hearing you …</span>';
+  },
+
+  endClip() {
+    const rec = this.recorder; this.recorder = null; this.talking = false;
+    if (!rec) return;
+    const tooShort = performance.now() - this.speechSince < 350;
+    rec.onstop = () => {
+      const blob = new Blob(this.chunks, { type: rec.mimeType || 'audio/webm' });
+      this.chunks = [];
+      if (tooShort || blob.size < 1500) { $('#vb-transcript').textContent = 'Listening (OpenAI)…'; return; }
+      this.sendClip(blob);
+    };
+    try { rec.stop(); } catch (e) { /* ignore */ }
+  },
+
+  discardClip() {
+    const rec = this.recorder; this.recorder = null; this.talking = false; this.chunks = [];
+    if (rec) { rec.onstop = null; try { rec.stop(); } catch (e) { /* ignore */ } }
+  },
+
+  stopRecording() {
+    clearInterval(this.vadTimer); this.vadTimer = null;
+    this.discardClip();
+    if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    if (this.audioCtx) { try { this.audioCtx.close(); } catch (e) { /* ignore */ } this.audioCtx = null; this.analyser = null; }
+  },
+
+  async pttStart() {
+    if (this.ptt) return;
+    if (this.engine !== 'openai') { $('#vb-transcript').textContent = 'Hold-to-talk needs the OpenAI ears.'; return; }
+    if (!(await this.openMic())) return;
+    this.ptt = true;
+    $('#vb-ptt').classList.add('listening');
+    this.beginClip();
+  },
+
+  pttStop() {
+    if (!this.ptt) return;
+    this.ptt = false;
+    $('#vb-ptt').classList.remove('listening');
+    this.endClip();
+    if (!this.listening) setTimeout(() => { if (!this.listening && !this.ptt && !this.talking) this.stopRecording(); }, 500);
+  },
+
+  async sendClip(blob, run = true) {
+    const ext = (blob.type || 'audio/webm').includes('mp4') ? 'm4a' : (blob.type || '').includes('ogg') ? 'ogg' : 'webm';
+    const fd = new FormData();
+    fd.append('file', blob, `clip.${ext}`);
+    fd.append('run', run ? 'true' : 'false');
+    fd.append('execute', this.confirmAll ? 'false' : 'true');
+    $('#vb-transcript').innerHTML = '<span class="interim">… transcribing …</span>';
+    this.busy = true;
+    try {
+      const r = await fetch(`/api/games/${state.gameId}/transcribe`, { method: 'POST', body: fd });
+      const res = await r.json();
+      if (!r.ok) throw new Error(res.detail || r.statusText);
+      if (!res.text) { $('#vb-transcript').textContent = 'Heard nothing in that clip.'; return null; }
+      $('#vb-transcript').textContent = `Heard: “${res.text}”`;
+      if (!run) return res.text;
+      // confirmations / picks are handled like a typed command
+      if (this.pending || this.choices) { this.busy = false; return this.command(res.text); }
+      this.handle(res);
+      return res.text;
+    } catch (e) {
+      this.speak('Transcription failed: ' + (e.message || e), true);
+      return null;
+    } finally { this.busy = false; }
   },
 
   _startRec() {
     if (!this.listening || this.speaking || this.rec) return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = new SR();
-    rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
     rec.onstart = () => { $('#vb-transcript').textContent = 'Listening — say a command (or “help”).'; };
     rec.onresult = (ev) => {
       let interim = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
-        if (r.isFinal) this.command(r[0].transcript.trim());
+        // all the browser's guesses, best first; the server uses the first one it understands
+        if (r.isFinal) this.command([...r].map(a => a.transcript.trim()).filter(Boolean).join('\n'));
         else interim += r[0].transcript;
       }
       if (interim) $('#vb-transcript').innerHTML = `<span class="interim">${escapeHtml(interim)}</span>`;
@@ -798,8 +1009,9 @@ const voice = {
   // A final transcript (or typed command) arrives here.
   async command(text) {
     if (!text || !state.gameId) return;
-    $('#vb-transcript').textContent = `Heard: “${text}”`;
-    const t = text.toLowerCase().replace(/[^a-z0-9 ']/g, ' ').replace(/\s+/g, ' ').trim();
+    const first = text.split('\n')[0];
+    $('#vb-transcript').textContent = `Heard: “${first}”`;
+    const t = first.toLowerCase().replace(/[^a-z0-9 ']/g, ' ').replace(/\s+/g, ' ').trim();
 
     // 1. answering a confirmation we are showing
     if (this.pending) {
@@ -826,6 +1038,7 @@ const voice = {
 
   handle(res) {
     const plan = res.plan || {};
+    if (res.heard) $('#vb-transcript').textContent = `Heard: “${res.heard}”`;
     const errs = (res.errors || []).join(' ');
     if (res.applied) {
       // Say what we did first; the new state's narration queues up behind it.
