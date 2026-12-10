@@ -72,7 +72,9 @@ tell apart the ~25 names in your deck, so every input method below is reliable:
 During the game:
 
 - **Runes**: the app channels your runes and, when you play a card, tells you which runes to
-  exhaust or recycle. Tick *Honor mode* if you'd rather pay by hand with no checking.
+  exhaust or recycle. A ready rune can do both in one payment: exhaust it for the energy, then
+  recycle that same rune for its power (CR 164.2), so a card costing 2 plus one Fury needs two
+  runes, not three. Tick *Honor mode* if you'd rather pay by hand with no checking.
 - **Hand and deck** are counted, never seen. Mulligan by telling the app how many cards you set
   aside. If the counts drift, fix them under *Manual corrections*.
 - **Moves and combat**: tap your units, press *Move here* on a battlefield. The AI gets its

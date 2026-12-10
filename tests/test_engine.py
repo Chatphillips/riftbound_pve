@@ -17,19 +17,36 @@ def test_second_player_channels_three(game):
     pr = skip_to_main(game)
     pr = drive(game, [{"type": "end_turn"}])
     # AI took its turn; now it's our turn 3 (or we're being asked to react)
-    assert len(game.players[1].runes) == 3
+    ai = game.players[1]
+    assert any(e["kind"] == "channel" and e["player"] == 1 and "3 rune" in e["text"] for e in game.events)
+    assert len(ai.runes) + len(ai.rune_deck) == 12 and len(ai.runes) <= 3   # some may have been recycled to pay
     assert game.turn_number >= 2
 
 
 def test_declared_play_pays_runes(game):
     skip_to_main(game)
     me = game.players[0]
-    drive(game, [{"type": "play", "card_id": "TEST-003"}])  # Ember Recruit, cost 1 + R
+    # Ember Recruit costs [1]; with two Fury runes Accelerate ([1][R] more) is also affordable - decline it
+    drive(game, [{"type": "play", "card_id": "TEST-003"}, False])
     units = [o for o in game.units(0)]
     assert [u.name for u in units] == ["Ember Recruit"]
     assert units[0].exhausted and units[0].location == BASE
-    assert sum(1 for r in me.runes if r.exhausted) == 1
-    assert len(me.hand) == 4           # a placeholder was consumed
+    assert sorted(r.exhausted for r in me.runes) == [False, True]   # one rune exhausted for the energy
+    assert len(me.rune_deck) == 10                                   # nothing recycled
+    assert len(me.hand) == 4                                         # a placeholder was consumed
+
+
+def test_one_rune_pays_energy_and_power(game):
+    """CR 164.2: exhaust a rune for [1], then recycle that same rune for its power."""
+    skip_to_main(game)
+    me = game.players[0]
+    assert len(me.runes) == 2
+    plan = plan_payment(me, 2, ["fury"])                 # a 2-cost Fury card on turn one
+    assert plan is not None and len(plan.exhaust) == 2 and len(plan.recycle) == 1
+    assert plan.recycle[0] in plan.exhaust
+    assert plan_payment(me, 2, ["fury", "fury"]) is not None    # both runes double up
+    assert plan_payment(me, 3, ["fury"]) is None                # but energy still needs a ready rune each
+    assert plan_payment(me, 1, ["calm"]) is None                # and power needs the right domain
 
 
 def test_cannot_afford(game):

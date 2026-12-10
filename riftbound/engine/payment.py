@@ -1,12 +1,15 @@
 """Costs and rune payments (CR 160-168, 201-206, 356-357).
 
-A Basic Rune can be exhausted for 1 Energy ([E]: Add [1]) or recycled for one
-Power of its domain (Recycle this: Add [C]). Recycling does not need the rune
-to be ready, so Power can come from exhausted runes; Energy only from ready
-ones. The solver below picks the cheapest way to pay: power from exhausted
-runes first (they were spent already), then from ready runes with the right
-domain, energy from the remaining ready runes, and it always prefers using
-what is already in the Rune Pool.
+A Basic Rune has two separate abilities (CR 164.2): exhaust it for 1 Energy
+([E]: Add [1]) and recycle it for one Power of its domain (Recycle this: Add
+[C]). Recycling does not need the rune to be ready, so one rune can do both in
+the same payment: exhaust it for the energy, then recycle it for the power.
+That is why a 2-cost card with one Power costs two runes, not three.
+
+The solver below picks the cheapest way to pay: anything already in the Rune
+Pool first; Power from runes that are already exhausted (they can give nothing
+else this turn), else from a ready rune of the right domain that is then also
+exhausted for Energy; the remaining Energy from other ready runes.
 """
 from __future__ import annotations
 
@@ -29,10 +32,12 @@ class PaymentPlan:
         if self.pool_energy or self.pool_power:
             parts.append(f"from pool: {self.pool_energy} energy, {len(self.pool_power)} power")
         if self.exhaust:
-            parts.append(f"exhaust {len(self.exhaust)} rune(s)")
+            parts.append(f"exhaust {len(self.exhaust)} rune(s) for energy")
         if self.recycle:
             doms = ", ".join(r.card.domains[0].value if r.card.domains else "?" for r in self.recycle)
-            parts.append(f"recycle {len(self.recycle)} rune(s) ({doms})")
+            both = sum(1 for r in self.recycle if r in self.exhaust)
+            parts.append(f"recycle {len(self.recycle)} rune(s) for power ({doms})"
+                         + (f", {'the same one' if both == 1 else str(both) + ' of the same'} after exhausting it" if both else ""))
         return "; ".join(parts) or "free"
 
     def view(self) -> dict:
@@ -78,7 +83,10 @@ def plan_payment(player: Player, energy: int, power: list[str]) -> Optional[Paym
             continue
         needs2.append(n)
 
-    # 3. Power from runes: exhausted runes first, matching domain first.
+    # 3. Power from runes: recycle. Already-exhausted runes first (nothing else to
+    #    get from them), then ready ones of the right domain. A ready rune that is
+    #    recycled can still be exhausted for Energy first (step 4), so it is not
+    #    "used up" for the energy count.
     runes = [r for r in player.runes if r.on_board]
     free = list(runes)
 
@@ -98,8 +106,9 @@ def plan_payment(player: Player, energy: int, power: list[str]) -> Optional[Paym
             return None
         plan.recycle.append(r)
 
-    # 4. Energy from ready runes.
-    ready = [r for r in free if not r.exhausted]
+    # 4. Energy from ready runes: the ones being recycled anyway go first (free
+    #    double duty), then the others.
+    ready = [r for r in plan.recycle if not r.exhausted] + [r for r in free if not r.exhausted]
     if len(ready) < energy:
         return None
     plan.exhaust = ready[:energy]
@@ -118,9 +127,9 @@ def apply_payment(player: Player, plan: PaymentPlan) -> None:
         if player.pool.power[dom] <= 0:
             del player.pool.power[dom]
     for r in plan.exhaust:
-        r.exhausted = True
+        r.exhausted = True          # Energy first...
     for r in plan.recycle:
-        recycle_rune(player, r)
+        recycle_rune(player, r)     # ...then the same rune may leave for Power (CR 164.2)
 
 
 def recycle_rune(player: Player, r: GameObject) -> None:
