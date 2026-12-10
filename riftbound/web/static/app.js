@@ -567,7 +567,7 @@ async function startGame() {
 }
 
 async function resumeFromHash() {
-  const m = location.hash.match(/#game=(\w+)/);
+  const m = location.hash.match(/#game=([\w-]+)/);
   if (!m) return false;
   try {
     const st = await api(`/api/games/${m[1]}`);
@@ -660,6 +660,9 @@ const voice = {
   choices: null,        // alternatives waiting for "first" / "second" / a label
   spokenEvent: 0,       // events before this were already narrated
   busy: false,
+  armed: false,         // the user has clicked/typed: browsers allow speech output only after that
+  speakTimer: null,     // watchdog so a stuck utterance can never block the microphone
+  netErrors: 0,
 
   // --- settings (persisted) ---
   get speakOn() { return $('#vb-speak').checked; },
@@ -674,7 +677,12 @@ const voice = {
       mic.textContent = '🎤 n/a';
       $('#vb-transcript').textContent = 'This browser has no speech recognition (use Chrome, Edge or Safari). You can still type commands.';
     }
-    mic.onclick = () => this.toggle();
+    mic.onclick = () => { this.armed = true; this.toggle(); };
+    document.addEventListener('pointerdown', () => { this.armed = true; }, { once: true });
+    document.addEventListener('keydown', () => { this.armed = true; }, { once: true });
+    if (SR && !window.isSecureContext) {
+      $('#vb-transcript').textContent = 'Speech recognition only works on https (or localhost). Open the site over https.';
+    }
     $('#vb-send').onclick = () => { const t = $('#vb-text').value.trim(); if (t) { $('#vb-text').value = ''; this.command(t); } };
     $('#vb-text').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') $('#vb-send').click(); });
     document.addEventListener('keydown', (ev) => {
@@ -693,9 +701,14 @@ const voice = {
   start() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
+    // Anything still being read out must not hold the microphone hostage.
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    this._speakDone();
     this.listening = true;
+    this.netErrors = 0;
     $('#vb-mic').classList.add('listening');
     $('#vb-mic').textContent = '🎤 Listening';
+    $('#vb-transcript').textContent = 'Starting the microphone…';
     this._startRec();
   },
 
@@ -711,6 +724,7 @@ const voice = {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = new SR();
     rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.onstart = () => { $('#vb-transcript').textContent = 'Listening — say a command (or “help”).'; };
     rec.onresult = (ev) => {
       let interim = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -721,14 +735,27 @@ const voice = {
       if (interim) $('#vb-transcript').innerHTML = `<span class="interim">${escapeHtml(interim)}</span>`;
     };
     rec.onerror = (ev) => {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+      const msg = {
+        'not-allowed': 'Microphone access was denied. Click the padlock/site settings in the address bar, allow the microphone, then press Listen again.',
+        'service-not-allowed': 'The browser blocked the speech service. Allow the microphone for this site and try again.',
+        'audio-capture': 'No microphone was found. Plug one in or check the browser’s microphone setting.',
+        'network': 'The speech service could not be reached. Chrome/Edge send audio to their speech servers, so this needs internet access (and does not work in some privacy browsers).',
+        'language-not-supported': 'Speech recognition for English is not available in this browser.',
+      }[ev.error];
+      if (ev.error === 'network') this.netErrors++;
+      if (msg && (ev.error !== 'network' || this.netErrors >= 2)) {
         this.stop();
-        $('#vb-transcript').textContent = 'Microphone access was denied. Allow it in the browser and press Listen again.';
+        $('#vb-transcript').textContent = msg;
+        return;
       }
-      // 'no-speech', 'aborted', 'network': onend restarts us
+      if (ev.error === 'no-speech') $('#vb-transcript').textContent = 'Listening… (heard nothing yet)';
+      // 'no-speech', 'aborted', first 'network': onend restarts us
     };
     rec.onend = () => { this.rec = null; if (this.listening && !this.speaking) setTimeout(() => this._startRec(), 250); };
-    try { rec.start(); this.rec = rec; } catch (e) { this.rec = null; }
+    try { rec.start(); this.rec = rec; } catch (e) {
+      this.rec = null;
+      $('#vb-transcript').textContent = 'Could not start the microphone: ' + (e.message || e);
+    }
   },
 
   // Say something out loud (and show it). Recognition pauses while we talk so
@@ -737,15 +764,30 @@ const voice = {
     const reply = $('#vb-reply');
     reply.textContent = text || '';
     reply.classList.toggle('err', isError);
-    if (!text || !this.speakOn || !window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text.replace(/\[(\w)\]/g, '$1').slice(0, 600));
-    u.rate = 1.05;
-    this.speaking = true;
-    if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
-    const done = () => { this.speaking = false; if (this.listening) setTimeout(() => this._startRec(), 150); };
-    u.onend = done; u.onerror = done;
-    window.speechSynthesis.speak(u);
+    // Browsers refuse to speak until the user has interacted with the page; trying
+    // earlier leaves an utterance that never ends, so just show the text then.
+    if (!text || !this.speakOn || !window.speechSynthesis || !this.armed) return;
+    try {
+      window.speechSynthesis.cancel();
+      const spoken = text.replace(/\[(\w)\]/g, '$1').slice(0, 600);
+      const u = new SpeechSynthesisUtterance(spoken);
+      u.rate = 1.05;
+      this.speaking = true;
+      if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+      u.onend = () => this._speakDone(); u.onerror = () => this._speakDone();
+      // Watchdog: if the browser never reports the end of the utterance, the mic
+      // comes back anyway after about the time the sentence takes to say.
+      clearTimeout(this.speakTimer);
+      this.speakTimer = setTimeout(() => this._speakDone(), 1500 + spoken.length * 70);
+      window.speechSynthesis.speak(u);
+    } catch (e) { this._speakDone(); }
+  },
+
+  _speakDone() {
+    clearTimeout(this.speakTimer); this.speakTimer = null;
+    if (!this.speaking) return;
+    this.speaking = false;
+    if (this.listening) setTimeout(() => this._startRec(), 150);
   },
 
   // A final transcript (or typed command) arrives here.
@@ -779,12 +821,14 @@ const voice = {
 
   handle(res) {
     const plan = res.plan || {};
-    if (res.state) applyState(res.state);
     const errs = (res.errors || []).join(' ');
     if (res.applied) {
+      // Say what we did first; the new state's narration queues up behind it.
       this.speak(res.say, !!errs);
+      if (res.state) applyState(res.state);
       return;
     }
+    if (res.state) applyState(res.state);
     if (errs) { this.speak(res.say || errs, true); return; }   // the engine refused it
     if (plan.choices && plan.choices.length) {
       this.showChoices(plan.say, plan.choices);
@@ -808,8 +852,8 @@ const voice = {
     this.busy = true;
     try {
       const res = await api(`/api/games/${state.gameId}/voice/execute`, 'POST', { plan });
-      if (res.state) applyState(res.state);
       this.speak(res.say, (res.errors || []).length > 0 || !res.applied);
+      if (res.state) applyState(res.state);
     } catch (e) { this.speak('Error: ' + e.message, true); }
     finally { this.busy = false; }
   },
@@ -855,6 +899,10 @@ const voice = {
   // Called on every new game state: narrate what the AI did and read out the
   // question the game is asking us, so the whole game works without looking.
   onState(st) {
+    try { this._onState(st); } catch (e) { console.error('voice narration failed', e); }
+  },
+
+  _onState(st) {
     if (!st) return;
     const bits = [];
     if (this.narrateOn) {
@@ -879,11 +927,18 @@ const voice = {
       bits.push('Your turn.');
     }
     if (bits.length && (this.speakOn || this.listening)) {
-      // Don't talk over a reply that was just spoken: queue it after.
       const text = bits.join(' ');
       if (this.speaking) {
-        const prev = window.speechSynthesis && window.speechSynthesis.speaking;
-        if (prev) { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; window.speechSynthesis.speak(u); return; }
+        // A reply is still being read out: queue the narration after it, and show both.
+        $('#vb-reply').textContent += ' ' + text;
+        if (this.armed && window.speechSynthesis) {
+          const u = new SpeechSynthesisUtterance(text); u.rate = 1.05;
+          u.onend = () => this._speakDone(); u.onerror = () => this._speakDone();
+          clearTimeout(this.speakTimer);
+          this.speakTimer = setTimeout(() => this._speakDone(), 1500 + text.length * 70);
+          window.speechSynthesis.speak(u);
+        }
+        return;
       }
       this.speak(text);
     }
