@@ -316,6 +316,7 @@ const PROMPTS = {
       if (o.type === 'ability') grid.append(el('button', { onclick: () => sendAnswer({ type: 'ability', object: o.object, index: o.index }) }, `⚡ ${o.name}: ${o.text}`));
       if (o.type === 'play_facedown') grid.append(el('button', { onclick: () => sendAnswer({ type: 'play_facedown', battlefield: o.battlefield }) }, `🂠 Play facedown card at ${bfName(o.battlefield)}`));
       if (o.type === 'hide') grid.append(el('button', { onclick: () => hideFlow() }, '🂠 Hide a card'));
+      if (o.type === 'equip') grid.append(el('button', { onclick: () => sendAnswer({ type: 'equip', object: o.object }) }, `🗡 ${o.text}: ${o.name}`));
     }
     grid.append(el('button', { class: 'danger', onclick: () => sendAnswer({ type: 'end_turn' }) }, '⏭ End turn'));
     panel.append(grid);
@@ -695,6 +696,10 @@ const voice = {
   // --- server-side ears (OpenAI transcription, see riftbound/physical/transcribe.py) ---
   engine: 'browser',    // 'browser' = Web Speech API, 'openai' = record clips, server transcribes
   sttAvailable: false,
+  tts: false,           // server-side natural voice (OpenAI TTS) is configured
+  audio: null,          // the <audio> element currently playing a server-made clip
+  queue: [],            // sentences waiting while one is being read out
+  lastSource: 'typed',  // where the last command came from: 'browser' | 'openai' | 'typed' (for the log)
   stream: null,         // microphone MediaStream while the OpenAI engine listens
   audioCtx: null, analyser: null, vadTimer: null,
   recorder: null, chunks: [], talking: false, silentSince: 0, speechSince: 0, ptt: false,
@@ -723,6 +728,12 @@ const voice = {
     sel.addEventListener('change', () => { localStorage.setItem('riftbound.vb-engine', sel.value); this.setEngine(sel.value); });
     api('/api/stt').then(info => {
       this.sttAvailable = !!info.available;
+      this.tts = !!info.tts;
+      const vsel = $('#vb-voice');
+      vsel.querySelector('option[value=openai]').disabled = !this.tts;
+      if (this.tts) vsel.querySelector('option[value=openai]').textContent = `OpenAI (${info.tts_voice})`;
+      const savedVoice = localStorage.getItem('riftbound.vb-voice');
+      vsel.value = this.tts && savedVoice !== 'browser' ? 'openai' : 'browser';
       sel.querySelector('option[value=openai]').disabled = !this.sttAvailable;
       const saved = localStorage.getItem('riftbound.vb-engine');
       this.setEngine(this.sttAvailable && saved !== 'browser' ? 'openai' : 'browser');
@@ -741,7 +752,9 @@ const voice = {
     if (SR && !window.isSecureContext) {
       $('#vb-transcript').textContent = 'Speech recognition only works on https (or localhost). Open the site over https.';
     }
-    $('#vb-send').onclick = () => { const t = $('#vb-text').value.trim(); if (t) { $('#vb-text').value = ''; this.command(t); } };
+    $('#vb-voice').addEventListener('change', (ev) => localStorage.setItem('riftbound.vb-voice', ev.target.value));
+    $('#vb-log').onclick = () => voiceLog.open();
+    $('#vb-send').onclick = () => { const t = $('#vb-text').value.trim(); if (t) { $('#vb-text').value = ''; this.lastSource = 'typed'; this.command(t); } };
     $('#vb-text').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') $('#vb-send').click(); });
     document.addEventListener('keydown', (ev) => {
       if (ev.key.toLowerCase() === 'v' && !ev.ctrlKey && !ev.metaKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !$('#screen-game').hidden) this.toggle();
@@ -777,7 +790,8 @@ const voice = {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
     // Anything still being read out must not hold the microphone hostage.
-    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    this.queue = [];
+    this._stopAudio();
     this._speakDone();
     this.listening = true;
     this.netErrors = 0;
@@ -925,7 +939,7 @@ const voice = {
       $('#vb-transcript').textContent = `Heard: “${res.text}”`;
       if (!run) return res.text;
       // confirmations / picks are handled like a typed command
-      if (this.pending || this.choices) { this.busy = false; return this.command(res.text); }
+      if (this.pending || this.choices) { this.busy = false; this.lastSource = 'openai'; return this.command(res.text); }
       this.handle(res);
       return res.text;
     } catch (e) {
@@ -945,7 +959,7 @@ const voice = {
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
         // all the browser's guesses, best first; the server uses the first one it understands
-        if (r.isFinal) this.command([...r].map(a => a.transcript.trim()).filter(Boolean).join('\n'));
+        if (r.isFinal) { this.lastSource = 'browser'; this.command([...r].map(a => a.transcript.trim()).filter(Boolean).join('\n')); }
         else interim += r[0].transcript;
       }
       if (interim) $('#vb-transcript').innerHTML = `<span class="interim">${escapeHtml(interim)}</span>`;
@@ -976,33 +990,97 @@ const voice = {
 
   // Say something out loud (and show it). Recognition pauses while we talk so
   // we don't hear ourselves.
+  get useTts() { return this.tts && $('#vb-voice').value === 'openai'; },
+
   speak(text, isError = false) {
     const reply = $('#vb-reply');
     reply.textContent = text || '';
     reply.classList.toggle('err', isError);
-    // Browsers refuse to speak until the user has interacted with the page; trying
-    // earlier leaves an utterance that never ends, so just show the text then.
-    if (!text || !this.speakOn || !window.speechSynthesis || !this.armed) return;
+    // Browsers refuse to play sound until the user has interacted with the page;
+    // trying earlier leaves an utterance that never ends, so just show the text then.
+    if (!text || !this.speakOn || !this.armed) return;
+    this.queue = [];                       // a new reply replaces anything still waiting
+    this._stopAudio();
+    this._utter(text);
+  },
+
+  // Add a sentence after whatever is being said now (narration behind a reply).
+  speakLater(text) {
+    $('#vb-reply').textContent += ' ' + text;
+    if (!this.speakOn || !this.armed) return;
+    if (this.speaking) this.queue.push(text); else this._utter(text);
+  },
+
+  // Light clean-up for the browser voice (the server does a fuller job for OpenAI).
+  humanize(text) {
+    return text.replace(/\s*\((?:AI|manual|honor mode)\)/g, '')
+      .replace(/\[E\]/g, 'exhaust').replace(/\[M\]/g, 'might').replace(/\[(\d+)\]/g, '$1 energy')
+      .replace(/\[R\]/g, 'fury power').replace(/\[G\]/g, 'calm power').replace(/\[B\]/g, 'mind power')
+      .replace(/\[O\]/g, 'body power').replace(/\[P\]/g, 'chaos power').replace(/\[Y\]/g, 'order power').replace(/\[A\]/g, 'any power')
+      .replace(/\[([A-Za-z\- ]+)\]/g, '$1')
+      .replace(/\bYou (draws|plays|moves|hides|channels|scores|gains|holds|takes|attacks|conquers|wins|passes|discards|has|is|loses|puts|deals|equips|controls|ends|pays|exhausts|readies|chooses|keeps)\b/g,
+        (m, v) => 'You ' + ({ has: 'have', is: 'are' }[v] || v.replace(/s$/, '')))
+      .replace(/(\d+)\/(\d+)/g, '$1 of $2');
+  },
+
+  _beginSpeaking(len) {
+    this.speaking = true;
+    if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+    // Watchdog: if the end of the clip is never reported, the mic comes back anyway
+    // after about the time the sentence takes to say.
+    clearTimeout(this.speakTimer);
+    this.speakTimer = setTimeout(() => this._speakDone(), 2500 + len * 70);
+  },
+
+  _utter(text) {
+    const spoken = this.humanize(text).slice(0, 600);
+    if (this.useTts) return this._utterTts(spoken);
+    this._utterBrowser(spoken);
+  },
+
+  _utterBrowser(spoken) {
+    if (!window.speechSynthesis) return;
     try {
       window.speechSynthesis.cancel();
-      const spoken = text.replace(/\[(\w)\]/g, '$1').slice(0, 600);
       const u = new SpeechSynthesisUtterance(spoken);
       u.rate = 1.05;
-      this.speaking = true;
-      if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+      this._beginSpeaking(spoken.length);
       u.onend = () => this._speakDone(); u.onerror = () => this._speakDone();
-      // Watchdog: if the browser never reports the end of the utterance, the mic
-      // comes back anyway after about the time the sentence takes to say.
-      clearTimeout(this.speakTimer);
-      this.speakTimer = setTimeout(() => this._speakDone(), 1500 + spoken.length * 70);
       window.speechSynthesis.speak(u);
     } catch (e) { this._speakDone(); }
+  },
+
+  // Natural voice: the server turns the text into an mp3 (riftbound/physical/speech.py).
+  async _utterTts(spoken) {
+    this._beginSpeaking(spoken.length);
+    try {
+      const r = await fetch('/api/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: spoken }) });
+      if (!r.ok) throw new Error('speak ' + r.status);
+      const blob = await r.blob();
+      if (!this.speaking) return;          // cancelled while we waited
+      const audio = new Audio(URL.createObjectURL(blob));
+      this.audio = audio;
+      audio.onended = () => { URL.revokeObjectURL(audio.src); if (this.audio === audio) this.audio = null; this._speakDone(); };
+      audio.onerror = () => { if (this.audio === audio) this.audio = null; this._speakDone(); };
+      await audio.play();
+    } catch (e) {
+      // Fall back to the browser's own voice rather than go quiet.
+      console.warn('server voice failed, using the browser voice', e);
+      this.audio = null;
+      this._utterBrowser(spoken);
+    }
+  },
+
+  _stopAudio() {
+    if (this.audio) { try { this.audio.pause(); } catch (e) { /* ignore */ } this.audio = null; }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
   },
 
   _speakDone() {
     clearTimeout(this.speakTimer); this.speakTimer = null;
     if (!this.speaking) return;
     this.speaking = false;
+    if (this.queue.length) { this._utter(this.queue.shift()); return; }
     if (this.listening) setTimeout(() => this._startRec(), 150);
   },
 
@@ -1029,7 +1107,7 @@ const voice = {
     if (this.busy) return;
     this.busy = true;
     try {
-      const res = await api(`/api/games/${state.gameId}/voice`, 'POST', { text, execute: !this.confirmAll, force: false });
+      const res = await api(`/api/games/${state.gameId}/voice`, 'POST', { text, execute: !this.confirmAll, force: false, source: this.lastSource });
       this.handle(res);
     } catch (e) {
       this.speak('Error: ' + e.message, true);
@@ -1146,20 +1224,67 @@ const voice = {
     }
     if (bits.length && (this.speakOn || this.listening)) {
       const text = bits.join(' ');
-      if (this.speaking) {
-        // A reply is still being read out: queue the narration after it, and show both.
-        $('#vb-reply').textContent += ' ' + text;
-        if (this.armed && window.speechSynthesis) {
-          const u = new SpeechSynthesisUtterance(text); u.rate = 1.05;
-          u.onend = () => this._speakDone(); u.onerror = () => this._speakDone();
-          clearTimeout(this.speakTimer);
-          this.speakTimer = setTimeout(() => this._speakDone(), 1500 + text.length * 70);
-          window.speechSynthesis.speak(u);
-        }
-        return;
-      }
-      this.speak(text);
+      // A reply may still be being read out: the narration queues up behind it.
+      if (this.speaking) this.speakLater(text); else this.speak(text);
     }
+  },
+};
+
+// ----------------------------------------------------------------------------
+// Voice log: everything that was heard and what came of it (server keeps it in
+// var/voice_log.jsonl). Review it, mark what you meant, download it.
+// ----------------------------------------------------------------------------
+const voiceLog = {
+  problemsOnly: false,
+  thisGame: true,
+
+  async open() {
+    showScreen('voicelog');
+    await this.refresh();
+  },
+
+  async refresh() {
+    const box = $('#vl-table'); box.innerHTML = 'Loading…';
+    const q = new URLSearchParams({ limit: 300, problems: this.problemsOnly ? 'true' : 'false' });
+    if (this.thisGame && state.gameId) q.set('game', state.gameId);
+    let data;
+    try { data = await api('/api/voicelog?' + q); } catch (e) { box.textContent = 'Could not load the log: ' + e.message; return; }
+    const s = data.summary;
+    const r = s.by_result || {};
+    $('#vl-summary').innerHTML = '';
+    $('#vl-summary').append(
+      el('div', {}, `${s.total} commands · applied ${r.applied || 0} · refused ${r.refused || 0} · not understood ${r.unknown || 0} · needed a pick ${r.ambiguous || 0} · info ${r.info || 0}`),
+      el('div', { class: 'small muted' }, 'By ears: ' + Object.entries(s.by_source || {}).map(([k, v]) => `${k} ${v}`).join(', ')),
+      el('div', { class: 'small' }, s.problem_words.length ? 'Words in failed commands: ' + s.problem_words.map(([w, n]) => `${w} (${n})`).join(', ') : 'No failed commands yet.'),
+    );
+    box.innerHTML = '';
+    if (!data.entries.length) { box.textContent = 'Nothing logged yet. Speak or type a command in a game.'; return; }
+    const table = el('table', { class: 'vl' });
+    table.append(el('tr', {}, el('th', {}, 'when'), el('th', {}, 'ears'), el('th', {}, 'heard'), el('th', {}, 'understood as'), el('th', {}, 'result'), el('th', {}, 'what I meant')));
+    for (const e of data.entries) {
+      const when = (e.ts || '').replace('T', ' ').slice(5, 16);
+      const heard = el('td', { title: (e.alternatives || []).length ? 'other guesses: ' + e.alternatives.join(' | ') : '' }, e.heard || '(nothing)');
+      const understood = el('td', {}, (e.action ? `${e.action}: ` : '') + (e.say || ''));
+      const result = el('td', { class: 'vl-' + e.result }, e.result + (e.errors && e.errors.length ? ': ' + e.errors.join('; ') : ''));
+      const note = el('input', { value: e.meant || '', placeholder: 'type what you meant…' });
+      note.addEventListener('change', async () => {
+        await api('/api/voicelog/note', 'POST', { id: e.id, meant: note.value, ok: note.value ? false : null });
+        note.classList.add('saved');
+      });
+      table.append(el('tr', {}, el('td', { class: 'small muted' }, when), el('td', { class: 'small' }, e.source || ''), heard, understood, result, el('td', {}, note)));
+    }
+    box.append(table);
+  },
+
+  init() {
+    $('#vl-refresh').onclick = () => this.refresh();
+    $('#vl-problems').addEventListener('change', (ev) => { this.problemsOnly = ev.target.checked; this.refresh(); });
+    $('#vl-thisgame').addEventListener('change', (ev) => { this.thisGame = ev.target.checked; this.refresh(); });
+    $('#vl-clear').onclick = async () => {
+      if (!confirm('Delete the whole voice log?')) return;
+      await api('/api/voicelog', 'DELETE');
+      this.refresh();
+    };
   },
 };
 
@@ -1172,6 +1297,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   preview.init();
   voice.init();
   for (const b of document.querySelectorAll('[data-nav]')) b.addEventListener('click', () => showScreen(b.dataset.nav));
+  voiceLog.init();
   $('#deck-demo').onclick = () => { $('#deck-text').value = DEMO_DECK; $('#deck-name').value = 'Ember Legion (demo)'; };
   $('#deck-preview').onclick = async () => {
     const r = await api('/api/decks/preview', 'POST', { text: $('#deck-text').value, name: $('#deck-name').value });

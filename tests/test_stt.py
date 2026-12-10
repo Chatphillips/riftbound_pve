@@ -87,4 +87,4 @@ def test_stt_route_unavailable_without_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     from riftbound.web import app as webapp
     c = TestClient(webapp.app)
-    assert c.get("/api/stt").json() == {"available": False, "model": None}
+    assert c.get("/api/stt").json() == {"available": False, "model": None, "tts": False, "tts_model": None, "tts_voice": None}

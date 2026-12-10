@@ -349,6 +349,17 @@ class Game:
         return o.damage > 0 and o.damage >= max(0, self.might(o))
 
     # ------------------------------------------------------------------ views
+    def _pending_view(self) -> Optional[dict]:
+        if self.pending is None:
+            return None
+        if self.pending.kind == "main_action":
+            # Manual corrections (a token, a gear card placed by hand) change what is
+            # possible without opening a new prompt: show the options as they are now.
+            p = self.players[self.pending.player]
+            if not p.is_ai:
+                self.pending.options = self.main_options(p)
+        return self.pending.view()
+
     def state_view(self, for_player: int | None = None) -> dict:
         return {
             "turn_number": self.turn_number, "turn_player": self.turn, "phase": self.phase,
@@ -362,7 +373,7 @@ class Game:
                 "battlefield": self.showdown.bf.id, "focus": self.showdown.focus,
                 "is_combat": self.showdown.is_combat, "attacker": self.showdown.attacker,
                 "defender": self.showdown.defender},
-            "pending": self.pending.view() if self.pending else None,
+            "pending": self._pending_view(),
             "events": self.events[-60:],
         }
 
@@ -522,6 +533,10 @@ class Game:
                 if ab.kind == AbilityKind.ACTIVATED and self._can_activate(p, p.legend, ab):
                     opts.append({"type": "ability", "object": p.legend.id, "index": i, "text": ab.text,
                                  "name": p.legend.name})
+        for eq in self.gear(p.idx):
+            if self.can_equip(p, eq):
+                opts.append({"type": "equip", "object": eq.id, "name": eq.name, "text": self.equip_text(eq),
+                             "units": [u.id for u in self.units(p.idx) if eq.attached_to != u.id]})
         if p.hand_known:
             for o in p.hand + ([p.champion_zone] if p.champion_zone else []):
                 if o.card.is_permanent or o.card.is_spell:
@@ -568,6 +583,8 @@ class Game:
                 yield from self.play_card(p, bf.facedown, ans | {"from_facedown": bf.id})
             elif t == "ability":
                 yield from self.activate(p, self.obj(ans["object"]), int(ans["index"]), ans)
+            elif t == "equip":
+                yield from self.equip(p, self.obj(ans["object"]), ans)
             elif t == "hide":
                 yield from self.hide(p, ans)
             elif t == "manual":
@@ -983,6 +1000,63 @@ class Game:
         if not self.targets_available(p.idx, o, ab.instructions, o.location if o.at_battlefield else None):
             return False
         return True
+
+    # ------------------------------------------------------------------ Equip (CR 818)
+    # "Equip [Cost]" is an activated ability on Equipment gear: "[Cost]: Attach this
+    # gear to a unit you control." Choosing the unit is a target. The parser stores the
+    # cost under card.keywords["equip"]; here it becomes a real main-phase action.
+    def equip_cost(self, eq: GameObject) -> tuple[int, list[str], bool]:
+        kw = eq.card.keywords.get("equip")
+        if not isinstance(kw, dict):
+            return 0, [], False
+        return int(kw.get("energy", 0) or 0), list(kw.get("power") or []), bool(kw.get("exhaust"))
+
+    def equip_text(self, eq: GameObject) -> str:
+        e, pw, ex = self.equip_cost(eq)
+        bits = ([str(e)] if e else []) + [f"[{d}]" for d in pw] + (["exhaust"] if ex else [])
+        return "Equip " + (" ".join(bits) or "free")
+
+    def can_equip(self, p: Player, eq: GameObject) -> bool:
+        if not eq.is_gear or not eq.card.is_equipment or eq.controller != p.idx or not eq.on_board:
+            return False
+        if self.turn != p.idx or self.phase != "main" or self.chain or self.showdown:
+            return False
+        if not any(u.id != eq.attached_to for u in self.units(p.idx)):
+            return False
+        e, pw, ex = self.equip_cost(eq)
+        if ex and eq.exhausted:
+            return False
+        return p.honor_mode or plan_payment(p, e, self.power_for(p, eq.card, pw)) is not None
+
+    def equip(self, p: Player, eq: GameObject, opts: dict | None = None) -> Gen:
+        opts = opts or {}
+        if not eq.is_gear or eq.controller != p.idx or not eq.on_board:
+            raise IllegalAction("you can only equip gear you control on the board")
+        if not eq.card.is_equipment:
+            raise IllegalAction(f"{eq.name} is not Equipment (no Equip keyword); use the manual attach instead")
+        if (self.turn != p.idx or self.phase != "main" or self.chain or self.showdown) and not p.honor_mode:
+            raise IllegalAction("Equip is a main-phase action")
+        cands = [u for u in self.units(p.idx) if u.id != eq.attached_to]
+        if not cands:
+            raise IllegalAction("you have no unit to attach it to")
+        e, pw, ex = self.equip_cost(eq)
+        if ex and eq.exhausted:
+            raise IllegalAction(f"{eq.name} is exhausted")
+        if opts.get("unit") is not None:
+            unit = self.obj(int(opts["unit"]))
+            if unit not in cands:
+                raise IllegalAction(f"{unit.name} is not a unit you control" if unit.controller != p.idx or not unit.is_unit
+                                    else f"{eq.name} is already on {unit.name}")
+        else:
+            ids = yield from self._pick(p.idx, cands, 1, 1, f"Attach {eq.name} to which unit?")
+            unit = self.obj(ids[0])
+        yield from self.pay(p, e, self.power_for(p, eq.card, pw), f"Equip {eq.name}")
+        if ex:
+            eq.exhausted = True
+        self.attach(eq, unit)
+        self.log(f"{p.name} equips {eq.name} to {unit.name}.", kind="equip", player=p.idx, object=eq.id,
+                 unit=unit.id)
+        self.needs_cleanup = True
 
     def activate(self, p: Player, o: GameObject, index: int, opts: dict | None = None) -> Gen:
         opts = opts or {}
@@ -1605,16 +1679,7 @@ class Game:
         self.log(f"{o.name} dies{(' (' + cause + ')') if cause else ''}.", kind="kill", object=o.id,
                  player=o.controller)
         # Deathknell / "When I die" triggers go on the chain before the card hits the trash (CR 429.1.a.1.b)
-        for att in list(o.attachments):
-            a = self.objects.get(att)
-            if a:
-                a.attached_to = None
-                o.attachments.remove(att)
-                a.location = died_at  # gear left at a battlefield is recalled in cleanup
-        if o.attached_to:
-            top = self.objects.get(o.attached_to)
-            if top and o.id in top.attachments:
-                top.attachments.remove(o.id)
+        self._unlink(o)   # gear left at a battlefield is recalled in cleanup
         has_die = any(ab.trigger == Trigger.DIE for ab in self._abilities_of(o))
         self._to_trash(o)
         if has_die:
@@ -2037,6 +2102,30 @@ class Game:
         eq.location = unit.location
         self.log(f"{eq.name} is attached to {unit.name}.", kind="attach")
 
+    def detach(self, eq: GameObject) -> None:
+        """CR 436 Detach: the gear stays on the board, on its own, where it was."""
+        if eq.attached_to:
+            top = self.objects.get(eq.attached_to)
+            if top and eq.id in top.attachments:
+                top.attachments.remove(eq.id)
+            eq.attached_to = None
+            self.log(f"{eq.name} is detached.", kind="detach")
+
+    def _unlink(self, o: GameObject) -> None:
+        """Before an object leaves the board: drop everything attached to it, and
+        take it off whatever it was attached to (gear stays where the unit was)."""
+        for att in list(o.attachments):
+            a = self.objects.get(att)
+            if a:
+                a.attached_to = None
+                a.location = o.location
+        o.attachments.clear()
+        if o.attached_to:
+            top = self.objects.get(o.attached_to)
+            if top and o.id in top.attachments:
+                top.attachments.remove(o.id)
+            o.attached_to = None
+
     # ------------------------------------------------------------------ manual adjustments (physical play)
     def apply_manual(self, p: Player, ans: dict) -> None:
         """Hand-resolved effects for the physical player's unparsed cards and
@@ -2044,6 +2133,8 @@ class Game:
         a = ans.get("action")
         tgt = self.objects.get(int(ans["object"])) if ans.get("object") is not None else None
         n = int(ans.get("amount", 1) or 1)
+        # "the AI draws 2": zone actions can name the other player
+        who = self.players[int(ans["player"])] if ans.get("player") is not None else p
         if a == "deal" and tgt:
             self.deal(tgt, n, source="manual")
         elif a == "kill" and tgt:
@@ -2068,34 +2159,90 @@ class Game:
                 self._apply_contested(self.bf_by_id(tgt.location), tgt.controller)
         elif a == "draw":
             for _ in range(n):
-                if p.deck:
-                    o = p.deck.pop(0)
+                if who.deck:
+                    o = who.deck.pop(0)
                     o.zone = Zone.HAND
-                    p.hand.append(o)
+                    who.hand.append(o)
         elif a == "discard":
             for _ in range(n):
-                ph = next((o for o in p.hand if not o.known), p.hand[0] if p.hand else None)
+                ph = next((o for o in who.hand if not o.known), who.hand[0] if who.hand else None)
                 if ph:
-                    p.hand.remove(ph)
+                    who.hand.remove(ph)
                     self._to_trash(ph)
+        elif a == "mill":
+            # top cards of the deck straight to the trash
+            for _ in range(n):
+                if who.deck:
+                    self._to_trash(who.deck.pop(0))
+        elif a == "detach" and tgt:
+            self.detach(tgt)
+        elif a == "banish" and tgt:
+            self._unlink(tgt)
+            self._banish(tgt)
+        elif a == "bounce" and tgt:
+            # return to its owner's hand (Recall to hand / "bounce")
+            owner = self.players[tgt.owner]
+            self._unlink(tgt)
+            if tgt.card.is_token:
+                tgt.zone = Zone.GONE
+            else:
+                tgt.clear_temporary()
+                tgt.exhausted = False
+                tgt.zone = Zone.HAND
+                tgt.location = BASE
+                if not owner.hand_known:
+                    tgt._declared = True              # type: ignore[attr-defined]
+                owner.hand.append(tgt)
+        elif a == "recycle" and tgt:
+            # CR 425 Recycle: to the bottom of its owner's deck
+            self._unlink(tgt)
+            self._recycle_obj(tgt)
+        elif a == "unstun" and tgt:
+            tgt.stunned = False
+        elif a == "unbuff" and tgt:
+            tgt.buffs = 0
+        elif a == "set_damage" and tgt:
+            tgt.damage = max(0, n)
+        elif a == "keyword" and tgt:
+            from .objects import TempMod
+            kw = str(ans.get("keyword", "")).lower().strip()
+            if not kw:
+                raise IllegalAction("which keyword?")
+            tgt.mods.append(TempMod("keyword", True, ans.get("duration", "turn"), keyword=kw))
+        elif a == "control":
+            bf = self.bf_by_id(str(ans.get("battlefield", "")))
+            if bf is None:
+                raise IllegalAction("unknown battlefield")
+            new = ans.get("player")
+            bf.controller = None if new is None else int(new)
+            bf.contested_by = None
+        elif a == "exhaust_rune":
+            ready = [r for r in who.runes if not r.exhausted]
+            for r in ready[:n]:
+                r.exhausted = True
         elif a == "points":
             target_p = self.players[int(ans.get("player", p.idx))]
             target_p.points = max(0, target_p.points + n)
         elif a == "xp":
-            p.xp = max(0, p.xp + n)
+            who.xp = max(0, who.xp + n)
         elif a == "add":
-            p.pool.energy += int(ans.get("energy", 0))
+            who.pool.energy += int(ans.get("energy", 0))
             for dom in ans.get("power", []):
-                p.pool.add_power(dom)
+                who.pool.add_power(dom)
         elif a == "channel":
             for _ in range(n):
-                if p.rune_deck:
-                    r = p.rune_deck.pop(0)
+                if who.rune_deck:
+                    r = who.rune_deck.pop(0)
                     r.zone, r.location, r.exhausted = Zone.BOARD, BASE, bool(ans.get("exhausted"))
-                    p.runes.append(r)
+                    who.runes.append(r)
         elif a == "ready_rune":
-            for r in p.runes:
+            spent = [r for r in who.runes if r.exhausted]
+            for r in (spent[: int(ans["count"])] if ans.get("count") is not None else spent):
                 r.exhausted = False
+        elif a == "recycle_rune":
+            # CR 425: runes recycled as a cost go back to the rune deck (exhausted ones first)
+            for r in sorted(who.runes, key=lambda r: not r.exhausted)[:n]:
+                recycle_rune(who, r)
         elif a == "token":
             card = self.db.find_by_name(ans.get("name", "Recruit")) or self.db.get("TOKEN-RECRUIT")
             o = self._new_obj(card, p.idx, Zone.BOARD)

@@ -101,12 +101,17 @@ microphone.
 | `cast charm on the enemy jinx` | plays the spell, then answers the target prompt with "enemy jinx" |
 | `play my champion` | plays the card in your champion zone |
 | `move poro and shaman to monastery` / `move everyone to base` / `attack the peak with drake` / `recall poro` | standard moves |
+| `equip sword to lee sin` / `equip lee sin with the sword` / `attach mask to poro` | the Equip action (CR 818): pays the Equip cost and attaches the gear; gear without an Equip keyword is attached by hand and the reply says so |
+| `play sword on lee sin` | plays the gear from your deck, then equips it to that unit in one go |
+| `detach the sword` / `take the mask off poro` | gear comes off (CR 436), stays on the board |
 | `activate wielder of water` | activates an ability (asks which if there are several) |
 | `hide charm at the peak` / `play the facedown card` | hidden cards |
 | `end turn` | asks you to confirm, then ends the turn |
 | `pass`, `yes`, `no`, `keep`, `mulligan two`, `done`, `correct`, `fury and calm` | answers to the game's questions |
 | `the enemy jinx`, `poro at the peak`, `first`, `second`, `all`, `none`, `2 to poro and 1 to shaman` | answers to choose / damage prompts |
-| `deal 2 to poro`, `kill jinx`, `stun poro`, `buff poro`, `+1 might poro`, `heal`, `ready`, `exhaust`, `equip mask to lee sin`, `I draw 2`, `channel 1`, `the AI gains a point`, `hand size 5`, `recruit token at the peak` | manual corrections, any time |
+| `deal 2 to poro` / `poro takes 2`, `poro has 1 damage`, `kill jinx`, `banish jinx`, `return jinx to hand`, `recycle jinx`, `stun` / `unstun poro`, `buff poro` / `spend the buff on poro`, `+1 might poro`, `poro gains tank this turn`, `heal`, `ready`, `exhaust` | board corrections, any time (the game's own words: Kill, Banish, Recycle, Stun, Buff, Attach, Detach, CR 4xx) |
+| `I draw 2`, `the AI discards 1`, `channel 1`, `mill 2`, `exhaust 2 runes`, `ready my runes`, `recycle 1 rune`, `I gain 2 XP`, `the AI gains a point`, `I control the peak` / `nobody holds the peak` / `the peak is mine`, `hand size 5`, `recruit token at the peak` | zone, rune, score and battlefield corrections for either player |
+| `I shuffle`, `predict`, `look at the top card` | acknowledged; nothing to track |
 | `what does drake do`, `score`, `help`, `repeat`, `what happened`, `select poro` | information (nothing changes) |
 
 Destructive or ambiguous commands come back as a question: "Ending your turn.
@@ -115,6 +120,33 @@ Yes or cancel?" or "Which Poro? 1: Poro at base, 2: Poro at the peak". Say
 asked before anything is applied. With **Narrate the AI's turn** on, the page
 reads out what the AI did and the question it is asking you, so a whole game
 can be played without looking at the screen.
+
+### The voice log
+
+Every command, spoken or typed, is appended to `var/voice_log.jsonl`
+(`RIFTBOUND_VAR_DIR` moves it, e.g. onto a Railway volume): what the ears
+heard (and the browser's other guesses), how it was normalised, which
+question was pending, what the game understood it as, and whether it was
+applied, refused or not understood. Press **📝 Voice log** in the voice bar to
+review it: a summary of what keeps failing (the words that show up in failed
+commands), the entries newest first, a "problems only" filter, and a column to
+type what you actually meant, which is stored with the entry. Download the
+file with **⬇ Download** (`GET /api/voicelog/download`) and use it to extend
+the phrases in `riftbound/physical/voice.py`. `GET /api/voicelog?limit=200&
+problems=true&game=<id>` serves the same data as JSON.
+
+### A natural voice: OpenAI speech
+
+With `OPENAI_API_KEY` set, the page's **Voice** switches to OpenAI: replies
+and narration are turned into speech on the server (`POST /api/speak`, model
+`gpt-4o-mini-tts`, voice `ash`; `RIFTBOUND_TTS_MODEL` / `RIFTBOUND_TTS_VOICE`
+change them, `RIFTBOUND_TTS=0` turns it off) with instructions to sound like a
+brisk, friendly game announcer. Before anything is spoken, by either voice,
+the text is cleaned up: symbols such as `[E]` and `[Y]` become "exhaust" and
+"order power", "You draws" becomes "You draw", and so on
+(`riftbound/physical/speech.py`). Clips are cached, the microphone pauses
+while a clip plays, and if the service fails the browser's own voice takes
+over so the game never goes quiet.
 
 ### Better ears: OpenAI transcription
 

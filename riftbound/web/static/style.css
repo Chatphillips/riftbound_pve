@@ -125,3 +125,13 @@ img.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4re
 .build { font-weight: normal; font-size: .6em; vertical-align: middle; opacity: .6; }
 #vb-ptt.listening { background: #c62828; }
 #vb-engine { font: inherit; }
+
+/* ---- voice log ---- */
+.vl-summary { margin: .6rem 0; padding: .5rem .7rem; background: #262a33; border-radius: 6px; }
+table.vl { width: 100%; border-collapse: collapse; font-size: .85rem; }
+table.vl th { text-align: left; color: var(--muted); font-weight: 600; padding: .3rem .4rem; border-bottom: 1px solid var(--line); }
+table.vl td { padding: .3rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.vl td input { width: 100%; min-width: 9em; padding: .2rem .4rem; }
+table.vl td input.saved { border-color: #2e7d32; }
+.vl-applied { color: #66bb6a; } .vl-refused { color: #ef9a9a; } .vl-unknown { color: #ffb74d; } .vl-ambiguous { color: #ffd54f; } .vl-info, .vl-confirm { color: var(--muted); }
+#vb-log { padding: .25rem .5rem; }

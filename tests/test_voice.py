@@ -95,7 +95,9 @@ def test_manual_commands_apply(vg):
     plan = say(g, rec, "kill recruit")
     assert plan.manual["action"] == "kill" and plan.confirm
     plan = say(g, rec, "I draw two cards")
-    assert plan.manual == {"action": "draw", "amount": 2}
+    assert plan.manual == {"action": "draw", "amount": 2, "player": 0}
+    plan = say(g, rec, "the AI draws two")
+    assert plan.manual == {"action": "draw", "amount": 2, "player": 1}
     plan = say(g, rec, "the AI gains a point")
     assert plan.manual == {"action": "points", "amount": 1, "player": 1}
     plan = say(g, rec, "hand size 5")
@@ -150,3 +152,126 @@ def test_spell_target_followup_answers_the_target_prompt(vg):
     assert "Choosing Recruit (enemy)" in res["say"]
     play = [e for e in g.events if e.get("kind") == "play" and e.get("card_id") == "OGN-043"]
     assert play and play[-1]["targets"] == [enemy.name]
+
+
+# ----------------------------------------------------------------------------- gear (CR 818 Equip, 435 Attach)
+@pytest.fixture
+def honor(db):
+    """Same table, but costs are not enforced: the Lee Sin deck has no Order runes for B.F. Sword."""
+    deck, _ = parse_deck_text(LEE, db, "lee")
+    g = Game(db, [deck, preset("ember_legion", db)], ["human", "ai"], names=["Me", "AI"], seed=5, first_player=0,
+             honor_mode=True)
+    g.controllers = {1: AIController("normal", 5)}
+    rec = Recognizer(db, list(deck.main) + [deck.champion_id, "SFD-161"])
+    g.start()
+    g.answer(g.pending.id, 0)
+    while g.pending is not None and g.pending.kind != "main_action":
+        g.answer(g.pending.id, None)
+    return g, rec
+
+
+def test_equip_is_a_real_action(honor):
+    g, rec = honor
+    apply_plan(g, 0, rec, say(g, rec, "make a ready recruit token"))
+    apply_plan(g, 0, rec, say(g, rec, "make a b.f. sword token"))      # Equipment on the board
+    sword = next(o for o in g.gear(0))
+    assert sword.card.is_equipment
+    opts = [o for o in g.main_options(g.players[0]) if o["type"] == "equip"]
+    assert opts and opts[0]["object"] == sword.id and opts[0]["text"] == "Equip [order]"
+    plan = say(g, rec, "equip the sword to recruit")
+    assert plan.kind == "answer" and plan.answer == {"type": "equip", "object": sword.id, "unit": g.units(0)[0].id}
+    res = apply_plan(g, 0, rec, plan)
+    assert res["applied"] and res["errors"] == [], res
+    assert sword.attached_to == g.units(0)[0].id
+    assert g.events[-1]["kind"] == "equip"
+    # the same words in the other order, and detaching again
+    apply_plan(g, 0, rec, say(g, rec, "make a ready stalwart poro token"))
+    poro = next(o for o in g.units(0) if "Poro" in o.name)
+    plan = say(g, rec, "equip poro with the sword")
+    assert plan.kind == "answer" and plan.answer["unit"] == poro.id
+    apply_plan(g, 0, rec, plan)
+    assert sword.attached_to == poro.id and sword.id in poro.attachments
+    plan = say(g, rec, "take the sword off poro")
+    assert plan.kind == "manual" and plan.manual == {"action": "detach", "object": sword.id}
+    apply_plan(g, 0, rec, plan)
+    assert sword.attached_to is None and poro.attachments == []
+
+
+def test_equip_refused_when_it_cannot_be_paid(vg):
+    g, rec = vg
+    apply_plan(g, 0, rec, say(g, rec, "make a ready recruit token"))
+    apply_plan(g, 0, rec, say(g, rec, "make a b.f. sword token"))
+    plan = say(g, rec, "attach b f sword to recruit")
+    assert plan.kind == "answer" and plan.answer["type"] == "equip"
+    res = apply_plan(g, 0, rec, plan)
+    assert not res["applied"] and "cannot pay" in res["say"]
+
+
+def test_play_gear_on_unit_plays_then_equips(honor):
+    g, rec = honor
+    apply_plan(g, 0, rec, say(g, rec, "make a ready recruit token"))
+    recruit = g.units(0)[0]
+    plan = say(g, rec, "play b.f. sword on recruit")
+    assert plan.kind == "answer" and plan.answer == {"type": "play", "card_id": "SFD-161"}
+    assert plan.then == [{"action": "equip", "card_id": "SFD-161", "unit": recruit.id}]
+    res = apply_plan(g, 0, rec, plan)
+    assert res["applied"] and res["errors"] == [], res
+    sword = next(o for o in g.gear(0) if o.card.id == "SFD-161")
+    assert sword.attached_to == recruit.id
+    assert "Equipping B.F. Sword to Recruit" in res["say"]
+    # plain gear (no Equip keyword) is attached by hand, and says so
+    plan = say(g, rec, "play mask of foresight on recruit")
+    assert plan.then == [{"action": "attach", "card_id": "OGN-060", "unit": recruit.id}]
+    res = apply_plan(g, 0, rec, plan)
+    assert res["applied"], res
+    assert len(recruit.attachments) == 2
+    plan = say(g, rec, "equip the mask to recruit")
+    assert plan.kind == "none" and "already attached" in plan.say
+
+
+def test_rules_vocabulary(vg):
+    g, rec = vg
+    me, ai = g.players
+    mon = next(b for b in g.battlefields if "Monastery" in b.name)
+    apply_plan(g, 0, rec, say(g, rec, "make a ready recruit token"))
+    apply_plan(g, 0, rec, say(g, rec, "make a ready stalwart poro token"))
+    recruit = next(o for o in g.units(0) if "Recruit" in o.name)
+    poro = next(o for o in g.units(0) if "Poro" in o.name)
+
+    def do(text):
+        plan = say(g, rec, text)
+        assert plan.kind == "manual", (text, plan.kind, plan.say)
+        res = apply_plan(g, 0, rec, plan)
+        assert res["applied"] and res["errors"] == [], (text, res)
+        return plan.manual
+
+    assert do("recruit takes 2 damage") == {"action": "deal", "amount": 2, "object": recruit.id} and recruit.damage == 2
+    assert do("recruit has 1 damage")["action"] == "set_damage" and recruit.damage == 1
+    assert do("recruit gains tank this turn") == {"action": "keyword", "keyword": "tank", "duration": "turn", "object": recruit.id}
+    assert g.has_keyword(recruit, "tank")
+    do("stun recruit"); assert recruit.stunned
+    do("recruit is no longer stunned"); assert not recruit.stunned
+    do("buff poro"); assert poro.buffs == 1
+    do("spend the buff on poro"); assert poro.buffs == 0
+    assert do("I control the monastery") == {"action": "control", "battlefield": mon.id, "player": 0} and mon.controller == 0
+    do("the AI takes monastery"); assert mon.controller == 1
+    do("nobody holds the monastery"); assert mon.controller is None
+    do("the monastery is mine"); assert mon.controller == 0
+    hand_ai = len(ai.hand)
+    do("the AI draws 2"); assert len(ai.hand) == hand_ai + 2
+    do("the AI discards 1"); assert len(ai.hand) == hand_ai + 1
+    trash = len(me.trash)
+    do("mill 2"); assert len(me.trash) == trash + 2
+    runes = len(me.runes)
+    do("channel 2"); assert len(me.runes) == runes + 2
+    do(f"exhaust {len(me.runes)} runes"); assert all(r.exhausted for r in me.runes)
+    do("ready 1 rune"); assert sum(not r.exhausted for r in me.runes) == 1
+    do("ready my runes"); assert all(not r.exhausted for r in me.runes)
+    do("I gain 2 XP"); assert me.xp == 2
+    do("return poro to my hand"); assert not poro.on_board and poro.zone.value == "hand"
+    plan = say(g, rec, "banish recruit")
+    assert plan.kind == "manual" and plan.manual["action"] == "banish" and plan.confirm
+    apply_plan(g, 0, rec, plan)
+    assert recruit.zone.value == "gone"            # tokens cease to exist
+    assert say(g, rec, "I shuffle my deck").kind == "ui"
+    assert say(g, rec, "put 2 damage on poro").kind == "none"  # poro is in hand now: not on the board

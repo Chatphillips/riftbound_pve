@@ -50,6 +50,18 @@ _PASS = {"pass", "no", "nothing", "no reaction", "no response", "skip", "hold", 
 _DONE = {"done", "continue", "next", "finished", "resolved", "ok", "okay", "applied", "go on", "i'm done", "im done"}
 _ENEMY_WORDS = r"(?:the )?(?:enemy|their|ai|ai's|opponent|opponent's|opposing|computer|computers|computer's|its)"
 _MINE_WORDS = r"(?:my|mine|our|own|friendly)"
+# "I draw 2" / "the AI draws 2": who a zone action is about
+_ME_WORDS = {"i", "we", "me", "mine", "my", "myself"}
+_THEM_WORDS = {"ai", "the ai", "computer", "the computer", "opponent", "the opponent", "they", "them", "it",
+               "enemy", "the enemy", "my opponent", "the other player", "the bot"}
+_WHO = r"i|we|me|the ai|ai|the computer|computer|the opponent|my opponent|opponent|they|the enemy|enemy|it|the bot"
+_NOBODY = {"nobody", "no one", "noone", "no-one", "neither", "neutral", "uncontrolled", "nobody's", "no one's"}
+# Keyword glossary (CR 8xx) – the ones a voice correction can grant for a turn
+_KEYWORDS = ["accelerate", "action", "assault", "deathknell", "deflect", "ganking", "hidden", "legion", "reaction",
+             "shield", "tank", "temporary", "vision", "quick-draw", "quick draw", "ambush", "backline", "hunt",
+             "deploy", "disarm", "show off", "empower", "flow"]
+_KW_RX = "|".join(sorted((re.escape(k) for k in _KEYWORDS), key=len, reverse=True))
+_HAND_RX = r"(?:(?:my|their|its|the|his|her|your|own) )?hand"
 
 
 def normalise(text: str) -> str:
@@ -87,6 +99,7 @@ class Plan:
     confirm: bool = False           # ask before doing it (end turn, kill, …)
     choices: list[dict] = field(default_factory=list)   # ambiguous: [{label, plan}]
     followups: list[str] = field(default_factory=list)  # phrases answering the next prompt(s)
+    then: list = field(default_factory=list)            # whole commands to run afterwards ("play sword" -> equip it)
     prompt_id: Optional[int] = None  # the prompt this answer is for
     heard: str = ""
 
@@ -97,7 +110,7 @@ class Plan:
     def view(self) -> dict:
         return {
             "kind": self.kind, "say": self.say, "answer": self.answer, "manual": self.manual, "ui": self.ui,
-            "confirm": self.confirm, "followups": self.followups, "prompt_id": self.prompt_id,
+            "confirm": self.confirm, "followups": self.followups, "then": self.then, "prompt_id": self.prompt_id,
             "heard": self.heard, "choices": [{"label": c["label"], "plan": c["plan"].view()} for c in self.choices],
         }
 
@@ -105,8 +118,8 @@ class Plan:
     def from_view(d: dict) -> "Plan":
         return Plan(kind=d.get("kind", "none"), say=d.get("say", ""), answer=d.get("answer"),
                     manual=d.get("manual"), ui=d.get("ui"), confirm=bool(d.get("confirm")),
-                    followups=list(d.get("followups") or []), prompt_id=d.get("prompt_id"),
-                    heard=d.get("heard", ""))
+                    followups=list(d.get("followups") or []), then=list(d.get("then") or []),
+                    prompt_id=d.get("prompt_id"), heard=d.get("heard", ""))
 
 
 def _no(say: str, heard: str = "") -> Plan:
@@ -204,7 +217,7 @@ class VoiceInterpreter:
         k = p.kind
         if k == "main_action":
             return ("You can say: play <card> [to <battlefield>] [on <target>], move <units> to <battlefield or base>, "
-                    "activate <unit>, hide <card> at <battlefield>, play my champion, or end turn.")
+                    "equip <gear> to <unit>, activate <unit>, hide <card> at <battlefield>, play my champion, or end turn.")
         if k in ("reaction", "showdown"):
             return "Say pass, play <card> [on <target>], or activate <unit>."
         if k == "choose":
@@ -281,6 +294,9 @@ class VoiceInterpreter:
             return Plan("answer", f"Hiding {card.name} at {bf.name}.",
                         answer={"type": "hide", "battlefield": bf.id, "card_id": card.id})
 
+        plan = self._equip_command(p, t)
+        if plan:
+            return plan
         plan = self._ability_command(p, t)
         if plan:
             return plan
@@ -518,6 +534,74 @@ class VoiceInterpreter:
         return Plan("answer", f"Activating {o['name']}: {o['text']}",
                     answer={"type": "ability", "object": o["object"], "index": o["index"]})
 
+    def _equip_command(self, p: Prompt, t: str) -> Optional[Plan]:
+        """'equip sword to lee sin', 'attach mask to poro', 'arm poro with sword',
+        'play sword on lee sin'. Equipment on the board -> the Equip action (pays the
+        Equip cost). Gear still in hand -> play it, then equip it. Plain gear
+        without Equip -> a manual attach, with a note."""
+        m = re.fullmatch(r"(?:attach|equip|put|strap|arm|give|play|cast|drop) (.+?) (?:to|on|onto) (.+)", t)
+        if m:
+            gear_s, unit_s = m.group(1), m.group(2)
+        else:
+            m = re.fullmatch(r"(?:equip|arm) (.+?) with (.+)", t)
+            if not m:
+                return None
+            unit_s, gear_s = m.group(1), m.group(2)
+        gear_s, unit_s = _strip_articles(gear_s), _strip_articles(unit_s)
+        if re.fullmatch(r"(base|home|my base)", unit_s) or self._bf(unit_s) is not None:
+            return None     # "put poro on the peak": a play or a move, not an attach
+        if re.search(r"\b(damage|might|buff|point|points|xp|counter|counters|stun)\b|^[+-]?\d+$", gear_s):
+            return None     # "put 2 damage on poro" belongs to the manual corrections
+
+        def my_unit(phrase: str):
+            units = self._board_objects(phrase, owner=self.h, only_units=True)
+            if units:
+                return units[0]
+            others = self._board_objects(phrase, only_units=True)
+            if others:
+                return _no(f"{others[0].name} isn't your unit; you can only equip your own units.")
+            return _no(f"I don't see a unit called {phrase} on your side. Your units: "
+                       + (", ".join(u.name for u in self.g.units(self.h)) or "none") + ".")
+
+        on_board = [o for o in self._board_objects(gear_s, owner=self.h) if o.is_gear]
+        if on_board:
+            eq = on_board[0]
+            u = my_unit(unit_s)
+            if isinstance(u, Plan):
+                return u
+            if eq.attached_to == u.id:
+                return _no(f"{eq.name} is already attached to {u.name}.")
+            if eq.card.is_equipment:
+                return Plan("answer", f"Equipping {eq.name} to {u.name} ({self.g.equip_text(eq)}).",
+                            answer={"type": "equip", "object": eq.id, "unit": u.id})
+            return Plan("manual", f"Attaching {eq.name} to {u.name}. {eq.name} has no Equip keyword, so this is a manual attach.",
+                        manual={"action": "attach", "object": eq.id, "to_object": u.id})
+        if not t.startswith(("attach", "equip", "strap", "arm", "give")):
+            # "play X on Y": only ours to handle when X is gear in the deck
+            matches = self.rec.recognize(gear_s, limit=1)
+            if not matches or not matches[0].card.is_gear or matches[0].score < 75:
+                return None
+        card = self._card(gear_s)
+        if isinstance(card, Plan):
+            if t.startswith(("attach", "equip", "strap", "arm")) and not card.choices:
+                return _no(f"I don't see {gear_s} on the board or in your deck.")
+            for c in card.choices:
+                c["plan"].then = [{"action": "equip", "card_id": c["plan"].answer["card_id"], "unit": unit_s}]
+            return card
+        if not card.is_gear:
+            if t.startswith(("attach", "equip", "strap", "arm")):
+                return _no(f"{card.name} isn't gear.")
+            return None
+        u = my_unit(unit_s)
+        if isinstance(u, Plan):
+            return u
+        plan = Plan("answer", f"Playing {card.name}, then putting it on {u.name}.", answer={"type": "play", "card_id": card.id})
+        if card.has_keyword("quick-draw"):
+            plan.followups = [u.name]             # Quick-Draw attaches as it is played
+        else:
+            plan.then = [{"action": "equip" if card.is_equipment else "attach", "card_id": card.id, "unit": u.id}]
+        return plan
+
     def _move_command(self, t: str) -> Optional[Plan]:
         m = re.fullmatch(r"(?:move|send|march|walk|run|bring|advance|push|go with|attack with|rush) (.+?) (?:to|into|at|toward|towards|onto|on) (.+)", t)
         if m:
@@ -532,6 +616,8 @@ class VoiceInterpreter:
                     return None
                 dest_s, units_s = "base", m.group(1)
         dest_s = _strip_articles(dest_s)
+        if re.fullmatch(_HAND_RX, dest_s) or re.search(rf" (?:back )?to {_HAND_RX}$", units_s):
+            return None     # "return poro to hand" is a correction, handled below
         if re.fullmatch(r"(base|home|my base|back|back home|back to base)", dest_s):
             dest = BASE
             dest_name = "base"
@@ -587,6 +673,8 @@ class VoiceInterpreter:
         if not m:
             return None
         rest = m.group(1)
+        if re.match(r"^[+-]?\d+\b", rest) or re.search(r"\b(damage|might|buff|counters?|stun)\b", rest):
+            return None     # "put 2 damage on poro" is a correction, not a card
         opts: dict[str, Any] = {}
         if re.search(r"\b(with accelerate|accelerated|accelerate it|and accelerate|ready)$", rest):
             opts["accelerate"] = True
@@ -660,25 +748,91 @@ class VoiceInterpreter:
                 body["object"] = obj.id
             return Plan("manual", say, manual=body, confirm=confirm)
 
+        def who_of(word: Optional[str]) -> int:
+            w = (word or "i").strip()
+            return self.ai if w in _THEM_WORDS else self.h
+
+        def who_name(idx: int) -> str:
+            return "You" if idx == self.h else g.players[idx].name
+
         m = re.fullmatch(r"(?:deal|hit|do|put|damage) (\d+)(?: damage)?(?: (?:to|on|at|into))? (.+)", t) or \
-            re.fullmatch(r"(?:deal|hit|damage) (.+?) (?:for )?(\d+)(?: damage)?", t)
+            re.fullmatch(r"(?:deal|hit|damage) (.+?) (?:for )?(\d+)(?: damage)?", t) or \
+            re.fullmatch(r"(.+?) (?:takes|took|suffers) (\d+)(?: damage)?", t)
         if m:
             n, name = (m.group(1), m.group(2)) if m.group(1).isdigit() else (m.group(2), m.group(1))
             o = obj_or_plan(name)
             if isinstance(o, Plan):
                 return o
             return manual("deal", f"Dealing {n} damage to {o.name}.", o, amount=int(n))
-        m = re.fullmatch(r"(?:kill|destroy|remove|dies|trash|slay|get rid of) (.+)", t) or re.fullmatch(r"(.+?) (?:dies|is killed|is destroyed)", t)
+        m = re.fullmatch(r"(?:set )?(.+?)(?:'s)? (?:has|is at|is on|now has|damage is|damage to) (\d+) damage(?: on it| marked)?", t) or \
+            re.fullmatch(r"set (.+?)(?:'s)? damage to (\d+)", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            return o if isinstance(o, Plan) else manual("set_damage", f"{o.name} now has {m.group(2)} damage.", o, amount=int(m.group(2)))
+        # --- gear coming off (CR 436 Detach)
+        m = re.fullmatch(r"(?:detach|unequip|unattach|un-equip|take off) (.+?)(?: from (.+))?", t) or \
+            re.fullmatch(r"take (.+?) off(?: of)? (.+)", t) or re.fullmatch(r"remove (.+?) from (.+)", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            if isinstance(o, Plan):
+                return o
+            if not o.is_gear:
+                return _no(f"{o.name} isn't gear; say kill {o.name} or return {o.name} to hand instead.")
+            if not o.attached_to:
+                return _no(f"{o.name} isn't attached to anything.")
+            return manual("detach", f"Detaching {o.name} from {g.obj(o.attached_to).name}.", o)
+        # --- leaving the board: kill, banish, bounce to hand, recycle to the bottom of the deck
+        m = re.fullmatch(r"(?:kill|destroy|remove|dies|trash|slay|get rid of|sacrifice|sac) (.+)", t) or \
+            re.fullmatch(r"(.+?) (?:dies|died|is killed|is destroyed|gets killed|gets destroyed|is sacrificed|is slain)", t)
         if m:
             o = obj_or_plan(m.group(1))
             if isinstance(o, Plan):
                 return o
             return manual("kill", f"Killing {o.name}.", o, confirm=True)
+        m = re.fullmatch(r"banish (.+)", t) or re.fullmatch(r"(.+?) (?:is|gets) banished", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            return o if isinstance(o, Plan) else manual("banish", f"Banishing {o.name}.", o, confirm=True)
+        m = re.fullmatch(rf"(?:bounce|return|recall|send|put|move) (.+?) (?:back )?(?:to|into) {_HAND_RX}", t) or \
+            re.fullmatch(rf"(.+?) (?:returns|goes back|goes|comes back|is returned|bounces) (?:to|into) {_HAND_RX}", t) or \
+            re.fullmatch(r"bounce (.+)", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            if isinstance(o, Plan):
+                return o
+            return manual("bounce", f"Returning {o.name} to {who_name(o.owner).lower().replace('you', 'your')} hand."
+                          .replace("ai hand", "the AI's hand"), o)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:recycles?) (\d+)(?: of (?:my|their|its))? runes?", t) or \
+            re.fullmatch(r"recycle (?:a|1|one) rune", t)
+        if m:
+            n = int(m.group(2) or 1) if m.lastindex and m.lastindex >= 2 else 1
+            who = who_of(m.group(1) if m.lastindex and m.lastindex >= 1 else None)
+            return manual("recycle_rune", f"{who_name(who)} recycle{'s' if who != self.h else ''} {n} rune{'s' if n != 1 else ''}.",
+                          amount=n, player=who)
+        m = re.fullmatch(r"recycle (.+)", t) or \
+            re.fullmatch(r"(?:put|place|send) (.+?) (?:on|at|to) the bottom(?: of (?:my|the|their|its) deck)?", t) or \
+            re.fullmatch(r"(.+?) (?:goes|is put|is placed) (?:to|on|at) the bottom(?: of (?:my|the|their|its) deck)?", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            return o if isinstance(o, Plan) else manual("recycle", f"Recycling {o.name} to the bottom of the deck.", o)
+        # --- statuses
+        m = re.fullmatch(r"(?:unstun|unfreeze|wake up|wake) (.+)", t) or \
+            re.fullmatch(r"(?:clear|remove|lift) (?:the )?stun (?:on|from|off) (.+)", t) or \
+            re.fullmatch(r"(.+?) (?:is no longer|isn't|is not|is un) ?stunned", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            return o if isinstance(o, Plan) else manual("unstun", f"{o.name} is no longer stunned.", o)
         m = re.fullmatch(r"(?:stun|freeze) (.+)", t) or re.fullmatch(r"(.+?) (?:is|gets) stunned", t)
         if m:
             o = obj_or_plan(m.group(1))
             return o if isinstance(o, Plan) else manual("stun", f"Stunning {o.name}.", o)
-        m = re.fullmatch(r"(?:buff|give a buff to|put a buff on) (.+)", t) or re.fullmatch(r"(.+?) (?:gets|gains) (?:a )?buff", t)
+        m = re.fullmatch(r"(?:spend|use|remove|take|pop|consume|clear)(?: the| a| its)? buff (?:on|from|off|of) (.+)", t) or \
+            re.fullmatch(r"(.+?) (?:spends|uses|pops|loses|consumes)(?: its| the| a)? buff", t) or re.fullmatch(r"unbuff (.+)", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            return o if isinstance(o, Plan) else manual("unbuff", f"{o.name} spends its buff.", o)
+        m = re.fullmatch(r"(?:buff|give a buff to|put a buff on) (.+)", t) or re.fullmatch(r"give (.+?) (?:a )?buff", t) or \
+            re.fullmatch(r"(.+?) (?:gets|gains) (?:a )?buff", t)
         if m:
             o = obj_or_plan(m.group(1))
             return o if isinstance(o, Plan) else manual("buff", f"Buffing {o.name}.", o)
@@ -697,8 +851,28 @@ class VoiceInterpreter:
             dur = "permanent" if re.search(r"permanent|forever", t) else "turn"
             return manual("might", f"{o.name} gets {int(n):+d} might{' permanently' if dur == 'permanent' else ' this turn'}.",
                           o, amount=int(n), duration=dur)
+        m = re.fullmatch(rf"(?:give|grant) (.+?) ({_KW_RX})(?: (\d+))?(?: this turn| until end of turn| permanently| forever)?", t) or \
+            re.fullmatch(rf"(.+?) (?:gains?|gets?|has|now has) ({_KW_RX})(?: (\d+))?(?: this turn| until end of turn| permanently| forever)?", t)
+        if m:
+            o = obj_or_plan(m.group(1))
+            if isinstance(o, Plan):
+                return o
+            kw = m.group(2).replace(" ", "-")
+            dur = "permanent" if re.search(r"permanent|forever", t) else "turn"
+            return manual("keyword", f"{o.name} gains {kw.title()}{' permanently' if dur == 'permanent' else ' this turn'}.",
+                          o, keyword=kw, duration=dur)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:exhausts?|taps?|uses?|spends?) (\d+)(?: of (?:my|their|its))? runes?", t)
+        if m:
+            who = who_of(m.group(1))
+            return manual("exhaust_rune", f"{who_name(who)} exhaust{'s' if who != self.h else ''} {m.group(2)} rune{'s' if m.group(2) != '1' else ''}.",
+                          amount=int(m.group(2)), player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:ready|readies|untaps?|refresh|refreshes) (\d+)(?: of (?:my|their|its))? runes?", t)
+        if m:
+            who = who_of(m.group(1))
+            return manual("ready_rune", f"{who_name(who)} read{'ies' if who != self.h else 'y'} {m.group(2)} rune{'s' if m.group(2) != '1' else ''}.",
+                          count=int(m.group(2)), player=who)
         m = re.fullmatch(r"(?:ready|untap|unexhaust|refresh) (.+)", t)
-        if m and not re.fullmatch(r"(my |all |the )?(runes?|all runes|my runes|all my runes)", m.group(1)):
+        if m and not re.fullmatch(r"(my |all |the |their |all their |all my )?(runes?|all runes|my runes|all my runes)", m.group(1)):
             o = obj_or_plan(m.group(1))
             return o if isinstance(o, Plan) else manual("ready", f"Readying {o.name}.", o)
         m = re.fullmatch(r"(?:exhaust|tap) (.+)", t)
@@ -720,20 +894,58 @@ class VoiceInterpreter:
             if not eq.is_gear:
                 return _no(f"{eq.name} isn't gear.")
             return manual("attach", f"Attaching {eq.name} to {u.name}.", eq, to_object=u.id)
-        m = re.fullmatch(r"(?:i )?draw(?: (\d+))?(?: cards?)?", t)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:draws?|drew)(?: (\d+))?(?: cards?)?", t)
         if m:
-            n = int(m.group(1) or 1)
-            return manual("draw", f"You draw {n}.", amount=n)
-        m = re.fullmatch(r"(?:i )?discard(?: (\d+))?(?: cards?)?", t)
+            who, n = who_of(m.group(1)), int(m.group(2) or 1)
+            return manual("draw", f"{who_name(who)} draw{'s' if who != self.h else ''} {n}.", amount=n, player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:discards?|discarded)(?: (\d+))?(?: cards?)?", t)
         if m:
-            n = int(m.group(1) or 1)
-            return manual("discard", f"You discard {n}.", amount=n)
-        m = re.fullmatch(r"(?:i )?channel(?: (\d+))?(?: runes?)?( exhausted)?", t)
+            who, n = who_of(m.group(1)), int(m.group(2) or 1)
+            return manual("discard", f"{who_name(who)} discard{'s' if who != self.h else ''} {n}.", amount=n, player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:mills?|milled) (\d+)(?: cards?)?", t) or \
+            re.fullmatch(rf"(?:({_WHO}) )?(?:trash|trashes|discard|discards|bin) (?:the |my |their )?top (\d+)?(?: ?cards?)?(?: of (?:my|the|their) deck)?", t)
         if m:
-            n = int(m.group(1) or 1)
-            return manual("channel", f"Channeling {n} rune{'s' if n != 1 else ''}.", amount=n, exhausted=bool(m.group(2)))
-        if re.fullmatch(r"(?:ready|refresh|untap)(?: all| my| all my| the)? runes", t):
-            return manual("ready_rune", "Readying your runes.")
+            who, n = who_of(m.group(1)), int(m.group(2) or 1)
+            return manual("mill", f"{who_name(who)} mill{'s' if who != self.h else ''} {n}.", amount=n, player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:channels?|channeled)(?: (\d+))?(?: runes?)?( exhausted)?", t)
+        if m:
+            who, n = who_of(m.group(1)), int(m.group(2) or 1)
+            return manual("channel", f"{who_name(who)} channel{'s' if who != self.h else ''} {n} rune{'s' if n != 1 else ''}.",
+                          amount=n, exhausted=bool(m.group(3)), player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:ready|readies|refresh|refreshes|untaps?)(?: all| my| all my| the| their| all their)? runes", t)
+        if m:
+            who = who_of(m.group(1))
+            return manual("ready_rune", f"Readying {'your' if who == self.h else 'the AI' + chr(39) + 's'} runes.", player=who)
+        m = re.fullmatch(rf"(?:({_WHO}) )?(?:gains?|gets?|earns?|has|have|loses?|lost) (\d+) (?:xp|experience|experience points?)", t) or \
+            re.fullmatch(r"(?:plus|add|\+)(\d+) (?:xp|experience)", t)
+        if m:
+            who = who_of(m.group(1) if m.lastindex >= 2 else None)
+            n = int(m.group(2) if m.lastindex >= 2 else m.group(1))
+            if re.search(r"\blos", t):
+                n = -n
+            return manual("xp", f"{who_name(who)} {'gain' if n >= 0 else 'lose'}{'s' if who != self.h else ''} {abs(n)} XP.", amount=n, player=who)
+        # --- who holds a battlefield (CR 190 control)
+        who_s = bf_s = None
+        m = re.fullmatch(rf"({_WHO}|nobody|no one|noone) (?:now )?(?:controls?|takes?|took|holds?|conquers?|conquered|captures?|captured|claims?|owns?|has|have|gets?|got|wins?|won) (.+)", t)
+        if m:
+            who_s, bf_s = m.group(1), m.group(2)
+        else:
+            m = re.fullmatch(rf"(?:give|hand) (.+?) to ({_WHO})", t) or \
+                re.fullmatch(r"(.+?) (?:is|is now|belongs to|goes to) (mine|theirs|yours|ours|the ai's|ai's|neutral|uncontrolled|nobody's|no one's|empty|controlled by me|controlled by the ai|controlled by them)", t)
+            if m:
+                bf_s, who_s = m.group(1), m.group(2)      # "the peak is mine", "give the peak to the ai"
+        if m:
+            bf = self._bf(bf_s)
+            if bf is None:
+                return _no(f"I don't know a battlefield called {bf_s}. Battlefields: " + ", ".join(b.name for b in g.battlefields) + ".")
+            if who_s in _NOBODY or who_s in ("empty",):
+                return manual("control", f"Nobody holds {bf.name}.", battlefield=bf.id, player=None)
+            idx = self.h if who_s in _ME_WORDS or who_s in ("mine", "yours", "ours", "controlled by me") else self.ai
+            return manual("control", f"{who_name(idx)} {'hold' if idx == self.h else 'holds'} {bf.name}.", battlefield=bf.id, player=idx)
+        # --- things that only happen with the real cards: acknowledge them
+        if re.fullmatch(r"(?:i )?(?:shuffle|shuffled|shuffling)(?: (?:my|the) deck)?|(?:i )?predict(?: \d+)?|"
+                        r"(?:i )?(?:look at|looked at|peek at|reveal|revealed) .+", t):
+            return Plan("ui", "Okay, do that with your real cards. Tell me anything that changes the board.", ui={"ack": True})
         m = re.fullmatch(r"(?:add|gain|i gain|i get|i have) (\d+) energy", t)
         if m:
             return manual("add", f"Adding {m.group(1)} energy to your pool.", energy=int(m.group(1)))
@@ -921,7 +1133,57 @@ def apply_plan(game: Game, human: int, recognizer: Recognizer, plan: Plan) -> di
             said.append("Couldn't: " + " ".join(errs))
             errors += errs
             break
+    # then-steps: whole commands that need the board as the first action left it
+    # ("play B.F. Sword on Lee Sin" = play it, then Equip it to Lee Sin).
+    for step in plan.then:
+        # our own reaction window to what we just played is not what the player asked about
+        guard = 0
+        while game.pending is not None and game.pending.player == human and \
+                game.pending.kind in ("reaction", "showdown") and guard < 3:
+            game.answer(game.pending.id, {"type": "pass"})
+            guard += 1
+        pend = game.pending
+        if pend is None or pend.player != human or pend.kind != "main_action":
+            said.append("Finish the current decision, then say the rest again.")
+            break
+        if isinstance(step, dict):
+            sub = _then_step(game, human, step, pend)
+        else:
+            sub = VoiceInterpreter(game, human, recognizer).interpret(str(step))
+        if sub.kind not in ("answer", "manual"):
+            said.append(sub.say)
+            break
+        sub.then = []
+        res = apply_plan(game, human, recognizer, sub)
+        said.append(res["say"])
+        errors += res["errors"]
+        if not res["applied"]:
+            break
     return {"applied": True, "say": " ".join(said), "errors": errors}
+
+
+def _then_step(game: Game, human: int, step: dict, pend: Prompt) -> Plan:
+    """A structured follow-up: find the gear we just played and put it on the unit."""
+    vi = VoiceInterpreter(game, human, None)  # type: ignore[arg-type]
+    card_id = step.get("card_id")
+    mine = [o for o in game.gear(human) if o.card.id == card_id and not o.attached_to]
+    if not mine:
+        return _no(f"I can't find {card_id} on your side of the board to attach.")
+    eq = max(mine, key=lambda o: o.id)
+    unit_ref = step.get("unit")
+    if isinstance(unit_ref, int):
+        unit = game.objects.get(unit_ref)
+        if unit is None or not unit.on_board:
+            return _no("That unit isn't on the board any more.")
+    else:
+        units = vi._board_objects(str(unit_ref), owner=human, only_units=True)
+        if not units:
+            return _no(f"I don't see a unit called {unit_ref} on your side.")
+        unit = units[0]
+    if step.get("action") == "equip" and eq.card.is_equipment:
+        return Plan("answer", f"Equipping {eq.name} to {unit.name} ({game.equip_text(eq)}).",
+                    answer={"type": "equip", "object": eq.id, "unit": unit.id}, prompt_id=pend.id)
+    return Plan("manual", f"Attaching {eq.name} to {unit.name}.", manual={"action": "attach", "object": eq.id, "to_object": unit.id})
 
 
 def interpret(game: Game, human: int, recognizer: Recognizer, text: str) -> Plan:

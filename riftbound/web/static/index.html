@@ -116,14 +116,21 @@
           <option value="openai">OpenAI (knows your cards)</option>
         </select>
       </label>
+      <label title="Browser: the built-in robot voice. OpenAI: a natural voice made on the server (needs OPENAI_API_KEY).">Voice
+        <select id="vb-voice">
+          <option value="browser">browser</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </label>
+      <button id="vb-log" class="small" title="Everything that was heard and what came of it">📝 Voice log</button>
       <details class="vb-help">
         <summary>What can I say?</summary>
         <ul>
           <li><b>play</b> poro · play poro <b>to</b> the peak · play poro <b>with accelerate</b> · <b>cast</b> charm <b>on</b> the enemy jinx · play my champion</li>
           <li><b>move</b> poro and shaman <b>to</b> monastery · move everyone to base · <b>attack</b> the peak <b>with</b> drake · <b>recall</b> poro</li>
-          <li><b>activate</b> wielder of water · <b>hide</b> charm <b>at</b> the peak · play the facedown card · <b>end turn</b> · <b>pass</b></li>
+          <li><b>equip</b> sword <b>to</b> lee sin · <b>play</b> sword <b>on</b> lee sin (plays it, then equips it) · <b>detach</b> the sword · <b>activate</b> wielder of water · <b>hide</b> charm <b>at</b> the peak · play the facedown card · <b>end turn</b> · <b>pass</b></li>
           <li>When asked to choose: say the name (“the enemy jinx”, “poro at the peak”), “first” / “second”, “all”, “none”, “yes” / “no”.</li>
-          <li>Corrections any time: <b>deal 2 to</b> poro · <b>kill</b> jinx · <b>stun</b> / <b>buff</b> / <b>heal</b> / <b>ready</b> / <b>exhaust</b> poro · <b>+1 might</b> poro · <b>equip</b> mask <b>to</b> lee sin · I draw 2 · I discard 1 · channel 1 · the AI gains a point · hand size 5 · recruit token at the peak</li>
+          <li>Corrections any time: <b>deal 2 to</b> poro · poro <b>takes 2</b> · <b>kill</b> / <b>banish</b> / <b>recycle</b> jinx · <b>return</b> jinx <b>to hand</b> · <b>stun</b> / <b>unstun</b> / <b>buff</b> / <b>spend the buff on</b> / <b>heal</b> / <b>ready</b> / <b>exhaust</b> poro · <b>+1 might</b> poro · poro <b>gains tank</b> this turn · <b>attach</b> mask <b>to</b> lee sin · I draw 2 · the AI discards 1 · channel 1 · mill 2 · exhaust 2 runes · the AI gains a point · I gain 2 XP · <b>I control</b> the peak · nobody holds the peak · hand size 5 · recruit token at the peak</li>
           <li>Info: <b>what does</b> drake do · <b>score</b> · <b>help</b> · <b>repeat</b> · <b>what happened</b> · <b>select</b> poro (for the manual panel)</li>
           <li>While a confirmation is showing: <b>yes</b> / <b>cancel</b>. Ambiguous? Say “first”, “second” or the label.</li>
         </ul>
@@ -183,6 +190,26 @@
         </div>
       </details>
     </div>
+  </div>
+</section>
+
+<!-- ============================================================ VOICE LOG -->
+<section id="screen-voicelog" hidden>
+  <div class="card-box">
+    <h2>Voice log</h2>
+    <p class="muted small">Every command the game heard, with what it understood and what happened. Entries marked
+      <span class="vl-unknown">unknown</span> or <span class="vl-refused">refused</span> show where the vocabulary needs work:
+      type what you meant in the last column and the note is kept with the entry. The raw file is
+      <code>var/voice_log.jsonl</code> (<code>RIFTBOUND_VAR_DIR</code> moves it onto a volume).</p>
+    <div class="row wrap">
+      <button id="vl-refresh">↻ Refresh</button>
+      <label><input type="checkbox" id="vl-problems"> Problems only</label>
+      <label><input type="checkbox" id="vl-thisgame" checked> This game only</label>
+      <a href="/api/voicelog/download" download="voice_log.jsonl"><button>⬇ Download</button></a>
+      <button id="vl-clear" class="danger">Clear log</button>
+    </div>
+    <div id="vl-summary" class="vl-summary"></div>
+    <div id="vl-table"></div>
   </div>
 </section>
 
