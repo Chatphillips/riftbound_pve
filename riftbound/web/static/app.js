@@ -217,6 +217,7 @@ function applyState(st) {
   renderBoard();
   renderLog();
   renderPrompt();
+  voice.onState(st);
 }
 
 function renderPrompt() {
@@ -647,10 +648,256 @@ const preview = {
 };
 
 // ----------------------------------------------------------------------------
+// 6. voice control: the main way to play. The browser only turns speech into
+//    text; POST /api/games/{id}/voice does the understanding (see
+//    riftbound/physical/voice.py) and tells us what to say back.
+// ----------------------------------------------------------------------------
+const voice = {
+  rec: null,            // the SpeechRecognition object while listening
+  listening: false,     // the user wants us to listen (we auto-restart)
+  speaking: false,      // TTS in progress: recognition is paused meanwhile
+  pending: null,        // a plan waiting for "yes" / "cancel"
+  choices: null,        // alternatives waiting for "first" / "second" / a label
+  spokenEvent: 0,       // events before this were already narrated
+  busy: false,
+
+  // --- settings (persisted) ---
+  get speakOn() { return $('#vb-speak').checked; },
+  get narrateOn() { return $('#vb-narrate').checked; },
+  get confirmAll() { return $('#vb-confirm-all').checked; },
+
+  init() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const mic = $('#vb-mic');
+    if (!SR) {
+      mic.disabled = true;
+      mic.textContent = '🎤 n/a';
+      $('#vb-transcript').textContent = 'This browser has no speech recognition (use Chrome, Edge or Safari). You can still type commands.';
+    }
+    mic.onclick = () => this.toggle();
+    $('#vb-send').onclick = () => { const t = $('#vb-text').value.trim(); if (t) { $('#vb-text').value = ''; this.command(t); } };
+    $('#vb-text').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') $('#vb-send').click(); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key.toLowerCase() === 'v' && !ev.ctrlKey && !ev.metaKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !$('#screen-game').hidden) this.toggle();
+    });
+    for (const id of ['vb-speak', 'vb-narrate', 'vb-confirm-all']) {
+      const box = $('#' + id);
+      const saved = localStorage.getItem('riftbound.' + id);
+      if (saved !== null) box.checked = saved === '1';
+      box.addEventListener('change', () => localStorage.setItem('riftbound.' + id, box.checked ? '1' : '0'));
+    }
+  },
+
+  toggle() { if (this.listening) this.stop(); else this.start(); },
+
+  start() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return;
+    this.listening = true;
+    $('#vb-mic').classList.add('listening');
+    $('#vb-mic').textContent = '🎤 Listening';
+    this._startRec();
+  },
+
+  stop() {
+    this.listening = false;
+    $('#vb-mic').classList.remove('listening');
+    $('#vb-mic').textContent = '🎤 Listen';
+    if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+  },
+
+  _startRec() {
+    if (!this.listening || this.speaking || this.rec) return;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SR();
+    rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.onresult = (ev) => {
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const r = ev.results[i];
+        if (r.isFinal) this.command(r[0].transcript.trim());
+        else interim += r[0].transcript;
+      }
+      if (interim) $('#vb-transcript').innerHTML = `<span class="interim">${escapeHtml(interim)}</span>`;
+    };
+    rec.onerror = (ev) => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        this.stop();
+        $('#vb-transcript').textContent = 'Microphone access was denied. Allow it in the browser and press Listen again.';
+      }
+      // 'no-speech', 'aborted', 'network': onend restarts us
+    };
+    rec.onend = () => { this.rec = null; if (this.listening && !this.speaking) setTimeout(() => this._startRec(), 250); };
+    try { rec.start(); this.rec = rec; } catch (e) { this.rec = null; }
+  },
+
+  // Say something out loud (and show it). Recognition pauses while we talk so
+  // we don't hear ourselves.
+  speak(text, isError = false) {
+    const reply = $('#vb-reply');
+    reply.textContent = text || '';
+    reply.classList.toggle('err', isError);
+    if (!text || !this.speakOn || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.replace(/\[(\w)\]/g, '$1').slice(0, 600));
+    u.rate = 1.05;
+    this.speaking = true;
+    if (this.rec) { try { this.rec.abort(); } catch (e) { /* ignore */ } this.rec = null; }
+    const done = () => { this.speaking = false; if (this.listening) setTimeout(() => this._startRec(), 150); };
+    u.onend = done; u.onerror = done;
+    window.speechSynthesis.speak(u);
+  },
+
+  // A final transcript (or typed command) arrives here.
+  async command(text) {
+    if (!text || !state.gameId) return;
+    $('#vb-transcript').textContent = `Heard: “${text}”`;
+    const t = text.toLowerCase().replace(/[^a-z0-9 ']/g, ' ').replace(/\s+/g, ' ').trim();
+
+    // 1. answering a confirmation we are showing
+    if (this.pending) {
+      if (/^(yes|yeah|yep|yup|sure|do it|confirm|go|go ahead|ok|okay|correct|right|proceed)( .*)?$/.test(t)) { const p = this.pending; this.clearPending(); return this.execute(p); }
+      if (/^(no|nope|cancel|never mind|nevermind|stop|abort|don't|dont|wait|undo|back)( .*)?$/.test(t)) { this.clearPending(); return this.speak('Cancelled.'); }
+      this.clearPending(); // anything else is a new command
+    }
+    // 2. picking between alternatives we are showing
+    if (this.choices) {
+      const pick = this.matchChoice(t);
+      if (pick) { this.clearPending(); return this.execute(pick.plan); }
+      if (/^(no|cancel|never mind|nevermind|none|neither|stop)( .*)?$/.test(t)) { this.clearPending(); return this.speak('Cancelled.'); }
+      this.clearPending();
+    }
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const res = await api(`/api/games/${state.gameId}/voice`, 'POST', { text, execute: !this.confirmAll, force: false });
+      this.handle(res);
+    } catch (e) {
+      this.speak('Error: ' + e.message, true);
+    } finally { this.busy = false; }
+  },
+
+  handle(res) {
+    const plan = res.plan || {};
+    if (res.state) applyState(res.state);
+    const errs = (res.errors || []).join(' ');
+    if (res.applied) {
+      this.speak(res.say, !!errs);
+      return;
+    }
+    if (errs) { this.speak(res.say || errs, true); return; }   // the engine refused it
+    if (plan.choices && plan.choices.length) {
+      this.showChoices(plan.say, plan.choices);
+      return;
+    }
+    if (plan.kind === 'ui') {
+      const ui = plan.ui || {};
+      if (ui.show) showCard(ui.show);
+      if (ui.select !== undefined) { state.selected.add(ui.select); renderBoard(); }
+      this.speak(plan.say);
+      return;
+    }
+    if (plan.kind === 'answer' || plan.kind === 'manual') {
+      this.showConfirm(plan);
+      return;
+    }
+    this.speak(res.say || plan.say || "I didn't understand that.", true);
+  },
+
+  async execute(plan) {
+    this.busy = true;
+    try {
+      const res = await api(`/api/games/${state.gameId}/voice/execute`, 'POST', { plan });
+      if (res.state) applyState(res.state);
+      this.speak(res.say, (res.errors || []).length > 0 || !res.applied);
+    } catch (e) { this.speak('Error: ' + e.message, true); }
+    finally { this.busy = false; }
+  },
+
+  showConfirm(plan) {
+    this.pending = plan;
+    const box = $('#vb-confirm'); box.innerHTML = ''; box.hidden = false;
+    box.append(el('div', {}, `${plan.say} — say “yes” or “cancel”.`),
+      el('div', { class: 'row' },
+        el('button', { class: 'primary', onclick: () => { this.clearPending(); this.execute(plan); } }, 'Yes, do it'),
+        el('button', { onclick: () => { this.clearPending(); this.speak('Cancelled.'); } }, 'Cancel')));
+    this.speak(`${plan.say} Yes or cancel?`);
+  },
+
+  showChoices(question, choices) {
+    this.choices = choices;
+    const box = $('#vb-confirm'); box.innerHTML = ''; box.hidden = false;
+    box.append(el('div', {}, question + ' Say the name, or “first”, “second”…'));
+    const row = el('div', { class: 'row wrap' });
+    choices.forEach((c, i) => row.append(el('button', { onclick: () => { this.clearPending(); this.execute(c.plan); } }, `${i + 1}. ${c.label}`)));
+    row.append(el('button', { onclick: () => { this.clearPending(); this.speak('Cancelled.'); } }, 'Cancel'));
+    box.append(row);
+    this.speak(`${question} ${choices.map((c, i) => `${i + 1}: ${c.label}`).join('. ')}`);
+  },
+
+  matchChoice(t) {
+    const ords = { first: 0, one: 0, '1': 0, second: 1, two: 1, '2': 1, third: 2, three: 2, '3': 2, fourth: 3, four: 3, '4': 3, last: this.choices.length - 1 };
+    const m = t.match(/^(?:the |number |option )?(first|second|third|fourth|last|one|two|three|four|\d)(?: one)?$/);
+    if (m && ords[m[1]] !== undefined) return this.choices[ords[m[1]]] || null;
+    // word overlap with the labels
+    const words = t.split(' ').filter(w => w.length > 2);
+    let best = null, bestN = 0;
+    for (const c of this.choices) {
+      const label = c.label.toLowerCase();
+      const n = words.filter(w => label.includes(w)).length;
+      if (n > bestN) { best = c; bestN = n; }
+    }
+    return bestN ? best : null;
+  },
+
+  clearPending() { this.pending = null; this.choices = null; const box = $('#vb-confirm'); box.hidden = true; box.innerHTML = ''; },
+
+  // Called on every new game state: narrate what the AI did and read out the
+  // question the game is asking us, so the whole game works without looking.
+  onState(st) {
+    if (!st) return;
+    const bits = [];
+    if (this.narrateOn) {
+      const interesting = new Set(['play', 'move', 'combat_damage', 'combat_result', 'control', 'points', 'kill', 'showdown', 'win', 'burnout', 'ability', 'attach', 'recall', 'counter']);
+      for (const e of st.events) {
+        if (e.n < this.spokenEvent) continue;
+        if (interesting.has(e.kind) && e.player !== st.human) bits.push(e.text);
+      }
+    }
+    this.spokenEvent = st.events.length ? st.events[st.events.length - 1].n + 1 : this.spokenEvent;
+    const p = st.pending;
+    if (st.winner !== null) bits.push(st.winner === st.human ? 'You win!' : 'The AI wins.');
+    else if (p && p.player === st.human && p.kind !== 'main_action') {
+      let q = p.text;
+      if (p.kind === 'choose' || p.kind === 'choose_battlefield') {
+        q += ' Options: ' + p.options.slice(0, 8).map(o => (o.name || o.id) + (o.controller === undefined ? '' : (o.controller === st.human ? ' (yours)' : ' (enemy)'))).join(', ') + '.';
+      } else if (p.kind === 'reaction' || p.kind === 'showdown') q += ' Say pass, or play a card.';
+      else if (p.kind === 'yes_no') q += ' Yes or no?';
+      else if (p.kind === 'assign_damage') q += ' ' + p.options.map(o => `${o.name} needs ${o.needed}`).join(', ') + '.';
+      bits.push(q);
+    } else if (p && p.player === st.human && p.kind === 'main_action' && bits.length) {
+      bits.push('Your turn.');
+    }
+    if (bits.length && (this.speakOn || this.listening)) {
+      // Don't talk over a reply that was just spoken: queue it after.
+      const text = bits.join(' ');
+      if (this.speaking) {
+        const prev = window.speechSynthesis && window.speechSynthesis.speaking;
+        if (prev) { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; window.speechSynthesis.speak(u); return; }
+      }
+      this.speak(text);
+    }
+  },
+};
+
+function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+// ----------------------------------------------------------------------------
 // wiring
 // ----------------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', async () => {
   preview.init();
+  voice.init();
   for (const b of document.querySelectorAll('[data-nav]')) b.addEventListener('click', () => showScreen(b.dataset.nav));
   $('#deck-demo').onclick = () => { $('#deck-text').value = DEMO_DECK; $('#deck-name').value = 'Ember Legion (demo)'; };
   $('#deck-preview').onclick = async () => {

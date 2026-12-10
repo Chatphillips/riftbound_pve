@@ -103,3 +103,22 @@ img.cardimg { max-width: 220px; border-radius: 8px; display: block; margin: .4re
 #card-preview .ptext { padding: .6rem .7rem; font-size: .85rem; }
 #card-preview.landscape { width: 364px; }
 #card-preview .rot { display: block; }
+
+/* --- voice bar ------------------------------------------------------------ */
+.voicebar { position: sticky; top: 0; z-index: 20; margin-bottom: .6rem; }
+.voicebar .row > input { flex: 1; min-width: 10em; }
+.mic { min-width: 7.5em; }
+.mic.listening { background: #c62828; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(198, 40, 40, .55); } 50% { box-shadow: 0 0 0 8px rgba(198, 40, 40, 0); } }
+.vb-transcript { min-height: 1.2em; margin-top: .3rem; }
+.vb-transcript .interim { opacity: .55; font-style: italic; }
+.vb-reply { min-height: 1.3em; margin-top: .2rem; font-weight: 600; }
+.vb-reply.err { color: #c62828; }
+.vb-confirm { margin-top: .4rem; padding: .5rem .7rem; border: 2px solid #f9a825; border-radius: 8px; background: rgba(249, 168, 37, .12); }
+.vb-confirm .row { margin-top: .4rem; }
+.vb-settings { margin-top: .4rem; gap: 1rem; align-items: center; }
+.vb-settings label { white-space: nowrap; }
+.vb-help { flex-basis: 100%; }
+.vb-help ul { margin: .3rem 0 0 1rem; padding: 0; }
+.vb-help li { margin: .15rem 0; }
+.unit.spoken { outline: 2px solid #f9a825; }

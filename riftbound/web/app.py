@@ -28,6 +28,7 @@ from ..engine.game import Game, IllegalAction
 from ..physical import storage
 from ..physical.decktext import parse_deck_text
 from ..physical.recognizer import Recognizer
+from ..physical.voice import Plan, VoiceInterpreter, apply_plan
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Riftbound PvE", version="0.1")
@@ -73,6 +74,17 @@ class Manual(BaseModel):
     power: Optional[list[str]] = None
     exhausted: Optional[bool] = False
     ready: Optional[bool] = False
+    to_object: Optional[int] = None
+
+
+class VoiceIn(BaseModel):
+    text: str
+    execute: bool = True       # apply the plan unless it asks for confirmation
+    force: bool = False        # apply even plans that ask for confirmation
+
+
+class VoicePlanIn(BaseModel):
+    plan: dict
 
 
 class RecognizeIn(BaseModel):
@@ -270,6 +282,42 @@ def recognize(gid: str, body: RecognizeIn) -> dict:
     entry = _game(gid)
     rec: Recognizer = entry["recognizer"]
     return {"matches": [m.view() for m in rec.recognize(body.text, limit=body.limit)]}
+
+
+@app.post("/api/games/{gid}/voice")
+def voice(gid: str, body: VoiceIn) -> dict:
+    """Spoken (or typed) command -> plan; applied straight away unless it needs
+    confirmation or disambiguation. Returns the plan, what to say back, and the
+    new state when something was applied."""
+    entry = _game(gid)
+    game: Game = entry["game"]
+    with LOCK:
+        plan = VoiceInterpreter(game, entry["human"], entry["recognizer"]).interpret(body.text)
+        out: dict[str, Any] = {"plan": plan.view(), "say": plan.say, "applied": False, "errors": []}
+        if plan.kind in ("answer", "manual") and body.execute and (body.force or not plan.confirm):
+            try:
+                res = apply_plan(game, entry["human"], entry["recognizer"], plan)
+            except IllegalAction as exc:
+                res = {"applied": False, "say": f"Couldn't: {exc}", "errors": [str(exc)]}
+            out.update(res)
+        if out["applied"] or plan.kind == "ui":
+            out["state"] = _state(entry)
+    return out
+
+
+@app.post("/api/games/{gid}/voice/execute")
+def voice_execute(gid: str, body: VoicePlanIn) -> dict:
+    """Apply a plan the browser got back earlier (after a confirmation / a pick)."""
+    entry = _game(gid)
+    game: Game = entry["game"]
+    plan = Plan.from_view(body.plan)
+    with LOCK:
+        try:
+            res = apply_plan(game, entry["human"], entry["recognizer"], plan)
+        except IllegalAction as exc:
+            res = {"applied": False, "say": f"Couldn't: {exc}", "errors": [str(exc)]}
+        res["state"] = _state(entry)
+    return res
 
 
 @app.get("/api/games/{gid}/options")

@@ -85,6 +85,41 @@ During the game:
   with real cards and the *Manual corrections* panel (damage, kill, buff, stun, draw, points…).
   The AI only plays decks whose cards it fully understands.
 
+## Playing by voice
+
+Voice is the main way to play; every button stays as a manual override.
+Press **Listen** (or the `V` key) on the game screen and talk. The browser
+only turns speech into text (Chrome, Edge and Safari have this built in);
+`riftbound/physical/voice.py` does the understanding on the server, with the
+board and the pending question in front of it, and the page reads the reply
+back to you. Anything you can say you can also type into the box next to the
+microphone.
+
+| You say | What happens |
+|---|---|
+| `play stalwart poro` / `play poro to the peak` / `play poro with accelerate` | declares the card from your deck list, places it, pays |
+| `cast charm on the enemy jinx` | plays the spell, then answers the target prompt with "enemy jinx" |
+| `play my champion` | plays the card in your champion zone |
+| `move poro and shaman to monastery` / `move everyone to base` / `attack the peak with drake` / `recall poro` | standard moves |
+| `activate wielder of water` | activates an ability (asks which if there are several) |
+| `hide charm at the peak` / `play the facedown card` | hidden cards |
+| `end turn` | asks you to confirm, then ends the turn |
+| `pass`, `yes`, `no`, `keep`, `mulligan two`, `done`, `correct`, `fury and calm` | answers to the game's questions |
+| `the enemy jinx`, `poro at the peak`, `first`, `second`, `all`, `none`, `2 to poro and 1 to shaman` | answers to choose / damage prompts |
+| `deal 2 to poro`, `kill jinx`, `stun poro`, `buff poro`, `+1 might poro`, `heal`, `ready`, `exhaust`, `equip mask to lee sin`, `I draw 2`, `channel 1`, `the AI gains a point`, `hand size 5`, `recruit token at the peak` | manual corrections, any time |
+| `what does drake do`, `score`, `help`, `repeat`, `what happened`, `select poro` | information (nothing changes) |
+
+Destructive or ambiguous commands come back as a question: "Ending your turn.
+Yes or cancel?" or "Which Poro? 1: Poro at base, 2: Poro at the peak". Say
+`yes` / `cancel`, a number, or the label. Tick **Confirm every action** to be
+asked before anything is applied. With **Narrate the AI's turn** on, the page
+reads out what the AI did and the question it is asking you, so a whole game
+can be played without looking at the screen.
+
+API: `POST /api/games/{id}/voice {"text": "..."}` returns the plan, what to
+say, and the new state when it was applied; `POST /api/games/{id}/voice/execute
+{"plan": ...}` applies a plan that was returned for confirmation.
+
 ## Deploying on Railway
 
 1. Push this repository to GitHub and create a Railway service from it. Railway picks up

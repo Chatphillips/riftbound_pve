@@ -95,6 +95,35 @@
 
 <!-- ============================================================ GAME -->
 <section id="screen-game" hidden>
+  <!-- Voice bar: the main way to play. Everything below it still works by hand. -->
+  <div id="voicebar" class="card-box voicebar">
+    <div class="row">
+      <button id="vb-mic" class="primary mic" title="Toggle listening (shortcut: V)">🎤 Listen</button>
+      <input id="vb-text" placeholder="…or type a command: play poro to the peak / move all to base / end turn" autocomplete="off">
+      <button id="vb-send" title="Send the typed command">↵</button>
+    </div>
+    <div id="vb-transcript" class="vb-transcript muted small">Press Listen and talk. Say “help” for what you can say.</div>
+    <div id="vb-reply" class="vb-reply"></div>
+    <div id="vb-confirm" class="vb-confirm" hidden></div>
+    <div class="row wrap small vb-settings">
+      <label><input type="checkbox" id="vb-speak" checked> Speak replies</label>
+      <label><input type="checkbox" id="vb-narrate" checked> Narrate the AI's turn</label>
+      <label><input type="checkbox" id="vb-confirm-all"> Confirm every action</label>
+      <details class="vb-help">
+        <summary>What can I say?</summary>
+        <ul>
+          <li><b>play</b> poro · play poro <b>to</b> the peak · play poro <b>with accelerate</b> · <b>cast</b> charm <b>on</b> the enemy jinx · play my champion</li>
+          <li><b>move</b> poro and shaman <b>to</b> monastery · move everyone to base · <b>attack</b> the peak <b>with</b> drake · <b>recall</b> poro</li>
+          <li><b>activate</b> wielder of water · <b>hide</b> charm <b>at</b> the peak · play the facedown card · <b>end turn</b> · <b>pass</b></li>
+          <li>When asked to choose: say the name (“the enemy jinx”, “poro at the peak”), “first” / “second”, “all”, “none”, “yes” / “no”.</li>
+          <li>Corrections any time: <b>deal 2 to</b> poro · <b>kill</b> jinx · <b>stun</b> / <b>buff</b> / <b>heal</b> / <b>ready</b> / <b>exhaust</b> poro · <b>+1 might</b> poro · <b>equip</b> mask <b>to</b> lee sin · I draw 2 · I discard 1 · channel 1 · the AI gains a point · hand size 5 · recruit token at the peak</li>
+          <li>Info: <b>what does</b> drake do · <b>score</b> · <b>help</b> · <b>repeat</b> · <b>what happened</b> · <b>select</b> poro (for the manual panel)</li>
+          <li>While a confirmation is showing: <b>yes</b> / <b>cancel</b>. Ambiguous? Say “first”, “second” or the label.</li>
+        </ul>
+      </details>
+    </div>
+  </div>
+
   <div id="scoreboard" class="row"></div>
 
   <div class="board">

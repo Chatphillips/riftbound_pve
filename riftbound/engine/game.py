@@ -2112,6 +2112,11 @@ class Game:
                 ph.zone = Zone.GONE
             while len(p.hand) < want:
                 p.hand.append(self._new_obj(UNKNOWN_CARD, p.idx, Zone.HAND, known=False))
+        elif a == "attach" and tgt:
+            unit = self.obj(int(ans["to_object"]))
+            if not tgt.is_gear or not unit.is_unit:
+                raise IllegalAction("attach needs a gear and a unit")
+            self.attach(tgt, unit)
         elif a == "deck_size":
             want = n
             while len(p.deck) > want:
