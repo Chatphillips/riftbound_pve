@@ -166,6 +166,12 @@ class Game:
 
     # ------------------------------------------------------------------ logging
     def log(self, text: str, **data: Any) -> None:
+        if data.get("card_id") and "card_text" not in data:
+            # so the UI can show the card (image + what it does) next to "X plays Y"
+            card = self.db.get(data["card_id"])
+            if card is not None:
+                data["card_text"] = card.text
+                data["card_image"] = card.image
         self.events.append({"n": len(self.events), "turn": self.turn_number,
                             "player": self.turn, "text": text, **data})
 

@@ -83,6 +83,7 @@ def humanize(text: str) -> str:
     t = re.sub(r"\bbf\d+\b", "that battlefield", t)
     t = re.sub(r"\bHP\b", "health", t)
     t = re.sub(r"(\d+)/(\d+)", r"\1 of \2", t)
+    t = re.sub(r"(\d+) (\w+)\(s\)", lambda m: f"{m.group(1)} {m.group(2)}{'' if m.group(1) == '1' else 's'}", t)
     t = re.sub(r"\s+", " ", t).strip()
     if t and t[-1] not in ".!?":
         t += "."

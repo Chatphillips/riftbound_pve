@@ -84,80 +84,164 @@ function cardArt(card, w, h, cls = '') {
 }
 function domainClass(domains) { return (domains && domains[0]) || 'any'; }
 
-function unitNode(o) {
-  const mine = o.controller === state.game.human;
-  const kws = Object.entries(o.keywords || {}).map(([k, v]) => v === true ? k : `${k} ${v}`).join(', ');
-  const n = el('div', {
-    class: `unit ${mine ? 'mine' : 'theirs'} ${o.exhausted ? 'exhausted' : ''} ${o.stunned ? 'stunned' : ''}`
-      + ` ${o.type === 'gear' ? 'gear' : ''} ${state.selected.has(o.id) ? 'selected' : ''}`,
-    'data-card': o.card_id, 'data-img': o.image || '',
-    onclick: () => onUnitClick(o),
-  },
-    el('div', {}, o.name, ' ',
-      o.type === 'unit' ? el('span', { class: 'm' }, `${o.might}M`) : '',
-      o.damage ? el('span', { class: 'dmg' }, ` -${o.damage}`) : '',
-      o.buffs ? ' ★' : ''),
-    el('span', { class: 'kw' }, [kws, o.designation ? `(${o.designation})` : ''].filter(Boolean).join(' ')));
+// ---- the table: every object is drawn as its card, like a real table ----
+// A card on the table. `o` is a board object view (unit, gear, rune, legend...).
+// Overlays carry the state: might, damage, buff, exhausted (turned sideways),
+// stunned, selected. Hovering shows the full card (data-card / data-img).
+function cardNode(o, opts = {}) {
+  const g = state.game;
+  const mine = o.controller === g.human;
+  const cls = ['pcard', mine ? 'mine' : 'theirs', opts.cls || ''];
+  if (o.exhausted) cls.push('exhausted');
+  if (o.stunned) cls.push('stunned');
+  if (o.type === 'gear') cls.push('gear');
+  if (state.selected.has(o.id)) cls.push('selected');
+  const n = el('div', { class: cls.join(' '), 'data-card': o.card_id, 'data-img': o.image || '', title: o.name,
+    onclick: opts.onclick || (() => onUnitClick(o)) });
+  // gear attached to this unit peeks out behind it
+  const attached = (o.attachments || []).map(id => g.board.find(b => b.id === id)).filter(Boolean);
+  attached.forEach((a, i) => n.append(el('div', { class: 'attached', style: `left:${10 + i * 10}px`, 'data-card': a.card_id, 'data-img': a.image || '', title: a.name },
+    a.image ? el('img', { src: a.image, alt: '' }) : el('span', { class: 'noart' }, a.name))));
+  n.append(o.image ? el('img', { src: o.image, alt: o.name, loading: 'lazy' }) : el('div', { class: 'noart' }, o.name));
+  const badges = el('div', { class: 'badges' });
+  if (o.type === 'unit' && o.might !== undefined) badges.append(el('span', { class: 'might' }, o.might));
+  if (o.damage) badges.append(el('span', { class: 'dmg' }, `-${o.damage}`));
+  if (o.buffs) badges.append(el('span', { class: 'buff' }, '★'));
+  if (o.designation) badges.append(el('span', { class: 'desig' }, o.designation[0].toUpperCase()));
+  n.append(badges);
+  if (opts.caption !== false) n.append(el('div', { class: 'cap' }, opts.caption || o.name));
   return n;
 }
 
-function runesNode(player) {
-  const r = el('div', { class: 'runes' });
-  for (const rune of player.runes) r.append(el('span', { class: `rune ${domainClass(rune.domains)} ${rune.exhausted ? 'exhausted' : ''}`, title: rune.name }));
-  if (player.pool && (player.pool.energy || Object.keys(player.pool.power).length)) {
-    r.append(el('span', { class: 'small muted' }, ` pool: ${player.pool.energy}E ${Object.entries(player.pool.power).map(([d, n]) => `${n}${d[0].toUpperCase()}`).join(' ')}`));
+// A pile: deck (face down), trash (top card up), hand (face down fan).
+function pileNode(kind, count, top, label) {
+  const n = el('div', { class: `pile ${kind}`, title: `${label}: ${count}` });
+  if (count === 0) n.append(el('div', { class: 'slot' }, label));
+  else if (kind === 'trash' && top) n.append(el('img', { src: top.image, alt: '', 'data-card': top.card_id, 'data-img': top.image || '' }));
+  else n.append(el('div', { class: 'cardback' }, el('span', {}, 'RB')));
+  n.append(el('span', { class: 'count' }, count), el('span', { class: 'plabel' }, label));
+  if (kind === 'trash' && top) { n.dataset.card = top.card_id; n.dataset.img = top.image || ''; }
+  return n;
+}
+
+function runeNode(rune) {
+  const n = el('div', { class: `pcard rune ${domainClass(rune.domains)} ${rune.exhausted ? 'exhausted' : ''}`, 'data-card': rune.card_id, 'data-img': rune.image || '', title: rune.name });
+  n.append(rune.image ? el('img', { src: rune.image, alt: '' }) : el('div', { class: 'noart' }, rune.name));
+  return n;
+}
+
+// One player's side of the table: piles, legend + champion zone, runes, base units, score.
+function sideNode(p) {
+  const g = state.game;
+  const mine = p.idx === g.human;
+  const side = el('div', { class: `side ${mine ? 'me' : 'ai'} ${g.turn_player === p.idx ? 'active' : ''}`, id: mine ? 'my-side' : 'ai-side' });
+  const score = el('div', { class: 'scorecard' },
+    el('div', { class: 'pname' }, p.name),
+    el('div', { class: 'pts' }, el('b', {}, p.points), el('span', {}, ` / ${g.victory_score}`)),
+    el('div', { class: 'small muted' }, (p.xp ? `XP ${p.xp} · ` : '') + (g.turn_player === p.idx ? (mine ? 'your turn' : 'their turn') : '')));
+  const piles = el('div', { class: 'piles' },
+    pileNode('deck', p.deck_size, null, 'deck'),
+    pileNode('trash', p.trash.length, p.trash[p.trash.length - 1], 'trash'),
+    pileNode('hand', p.hand_size, null, 'hand'));
+  const zones = el('div', { class: 'zonecards' });
+  if (p.legend) zones.append(cardNode(p.legend, { caption: 'Legend', cls: 'legend', onclick: () => showCard(p.legend.card_id) }));
+  if (p.champion_zone) zones.append(cardNode(p.champion_zone, { caption: 'Champion', cls: 'champ', onclick: () => showCard(p.champion_zone.card_id) }));
+  const runes = el('div', { class: 'runes' });
+  p.runes.forEach(r => runes.append(runeNode(r)));
+  if (p.pool && (p.pool.energy || Object.keys(p.pool.power).length)) {
+    runes.append(el('span', { class: 'pool' }, `pool ${p.pool.energy}E ${Object.entries(p.pool.power).map(([d, n]) => `${n}${d[0].toUpperCase()}`).join(' ')}`));
   }
-  return r;
+  const units = el('div', { class: 'baseunits', id: mine ? 'my-base-units' : 'ai-base-units' });
+  g.board.filter(o => o.controller === p.idx && o.location === 'base' && o.type !== 'rune' && !o.attached_to).forEach(o => units.append(cardNode(o)));
+  if (!units.children.length) units.append(el('div', { class: 'empty muted small' }, mine ? 'Your base' : `${p.name}'s base`));
+  if (mine && state.moveMode && state.selected.size) units.append(el('button', { class: 'drop', onclick: () => sendMove('base') }, 'Move to base'));
+  // The AI's side reads top-down (score, piles, zones, runes, then its units next to
+  // the battlefields); ours is the mirror image, units nearest the battlefields.
+  if (mine) side.append(el('div', { class: 'siderow units' }, units), el('div', { class: 'siderow' }, score, piles, zones, runes));
+  else side.append(el('div', { class: 'siderow' }, score, piles, zones, runes), el('div', { class: 'siderow units' }, units));
+  return side;
+}
+
+function bfNode(bf) {
+  const g = state.game;
+  const cls = ['bfzone'];
+  if (bf.controller !== null) cls.push('controlled-' + (bf.controller === g.human ? 0 : 1));
+  if (bf.contested_by !== null) cls.push('contested');
+  if (g.showdown && g.showdown.battlefield === bf.id) cls.push('showdown');
+  // the battlefield card is stored portrait; .rot.bfcard turns it landscape (sized by CSS)
+  const art = bf.image ? el('div', { class: 'rot bfcard' }, el('img', { src: bf.image, alt: '' })) : el('div', { class: 'bfcard noart' }, bf.name);
+  const head = el('div', { class: 'bfhead', 'data-card': bf.card_id, 'data-img': bf.image || '', 'data-landscape': '1', onclick: () => showCard(bf.card_id) }, art,
+    el('div', { class: 'bfname' }, bf.name,
+      bf.controller !== null ? el('span', { class: 'holder' }, ` · held by ${bf.controller === g.human ? 'you' : g.players[bf.controller].name}`) : '',
+      bf.contested_by !== null ? el('span', { class: 'holder' }, ' · contested') : '',
+      bf.facedown ? el('span', { class: 'holder' }, ' · 🂠 facedown') : ''));
+  const top = el('div', { class: 'bfunits theirs' });
+  const bottom = el('div', { class: 'bfunits mine' });
+  for (const o of g.board.filter(o => o.location === bf.id && !o.attached_to && o.type !== 'rune')) {
+    (o.controller === g.human ? bottom : top).append(cardNode(o));
+  }
+  const z = el('div', { class: cls.join(' '), 'data-bf': bf.id }, top, head, bottom);
+  if (state.moveMode && state.selected.size) z.append(el('button', { class: 'drop primary', onclick: () => sendMove(bf.id) }, 'Move here'));
+  return z;
+}
+
+// The chain (the "stack"): what has been played and is waiting to resolve, newest on top,
+// each shown as its card so you can read what it does. Plus the last few cards played.
+function renderChain() {
+  const g = state.game;
+  const box = $('#chain'); box.innerHTML = '';
+  const items = [...g.chain].reverse();
+  if (items.length || g.showdown) {
+    const head = el('div', { class: 'chainhead' }, items.length ? `On the chain (${items.length}) — resolves top down` : 'Showdown');
+    if (g.showdown) {
+      const bf = g.battlefields.find(b => b.id === g.showdown.battlefield);
+      head.append(el('span', { class: 'muted small' }, ` · ${g.showdown.is_combat ? 'combat' : 'showdown'} at ${bf ? bf.name : '?'}${g.showdown.focus !== undefined ? `, ${g.showdown.focus === g.human ? 'you have' : g.players[g.showdown.focus].name + ' has'} focus` : ''}`));
+    }
+    box.append(head);
+    const row = el('div', { class: 'chainrow' });
+    items.forEach((c, i) => {
+      const src = c.source || {};
+      const who = c.controller === g.human ? 'you' : g.players[c.controller].name;
+      row.append(el('div', { class: `chainitem ${c.controller === g.human ? 'mine' : 'theirs'}`, 'data-card': src.card_id || '', 'data-img': src.image || '' },
+        src.image ? el('img', { src: src.image, alt: '' }) : el('div', { class: 'noart' }, src.name || c.label),
+        el('div', { class: 'chaintext' },
+          el('b', {}, (i === 0 ? '▶ ' : '') + (src.name || c.label)),
+          el('div', { class: 'small muted' }, `${c.kind} · ${who}`),
+          el('div', { class: 'small' }, src.text || ''))));
+    });
+    box.append(row);
+  }
+  // recently played: a strip of the last cards either side played, newest first
+  const played = g.events.filter(e => e.kind === 'play' && e.card_id).slice(-6).reverse();
+  if (played.length) {
+    const strip = el('div', { class: 'recent' }, el('span', { class: 'small muted' }, 'Recently played: '));
+    for (const e of played) {
+      strip.append(el('span', { class: `recentcard ${e.player === g.human ? 'mine' : 'theirs'}`, 'data-card': e.card_id, 'data-img': e.card_image || '', title: e.text },
+        e.card_image ? el('img', { src: e.card_image, alt: '' }) : el('span', {}, e.card_id)));
+    }
+    box.append(strip);
+  }
+  box.hidden = !box.children.length;
 }
 
 function renderBoard() {
   const g = state.game;
   const me = g.players[g.human], ai = g.players[g.ai];
 
-  // scoreboard
+  // turn / phase strip
   const sb = $('#scoreboard'); sb.innerHTML = '';
-  for (const p of [me, ai]) {
-    sb.append(el('div', { class: `score ${g.turn_player === p.idx ? 'active' : ''}` },
-      el('div', {}, el('b', {}, p.name), ' ', el('span', { class: 'points' }, p.points), el('span', { class: 'muted' }, `/${g.victory_score}`)),
-      el('div', { class: 'hand-count' }, `hand ${p.hand_size} · deck ${p.deck_size} · trash ${p.trash.length}` + (p.xp ? ` · XP ${p.xp}` : '')),
-      runesNode(p)));
-  }
-  sb.append(el('div', { class: 'score' }, el('div', {}, `Turn ${g.turn_number}`), el('div', { class: 'muted small' }, g.phase + (g.showdown ? ' · showdown' : '') + (g.chain.length ? ` · chain ${g.chain.length}` : ''))));
+  sb.append(el('div', { class: 'turnstrip' },
+    el('b', {}, `Turn ${g.turn_number}`), ` · ${g.turn_player === g.human ? 'your' : ai.name + "'s"} ${g.phase}`,
+    g.showdown ? ' · showdown' : '', g.chain.length ? ` · chain ${g.chain.length}` : ''));
 
-  // bases
-  const fill = (zoneSel, units) => { const z = $(zoneSel + ' .units'); z.innerHTML = ''; units.forEach(u => z.append(unitNode(u))); };
-  fill('#my-base', g.board.filter(o => o.controller === g.human && o.location === 'base' && o.type !== 'rune' && !o.attached_to));
-  fill('#ai-base', g.board.filter(o => o.controller === g.ai && o.location === 'base' && o.type !== 'rune' && !o.attached_to));
-  // legends sit in the base too
-  for (const [sel, p] of [['#my-base', me], ['#ai-base', ai]]) {
-    if (p.legend) $(sel + ' .units').prepend(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'} gear`, 'data-card': p.legend.card_id, 'data-img': p.legend.image || '', onclick: () => showCard(p.legend.card_id) }, el('div', {}, '⚜ ', p.legend.name), el('span', { class: 'kw' }, 'Legend')));
-    if (p.champion_zone) $(sel + ' .units').append(el('div', { class: `unit ${p === me ? 'mine' : 'theirs'}`, style: 'opacity:.7', 'data-card': p.champion_zone.card_id, 'data-img': p.champion_zone.image || '', onclick: () => showCard(p.champion_zone.card_id) }, el('div', {}, '♛ ', p.champion_zone.name), el('span', { class: 'kw' }, 'champion zone')));
-  }
+  renderChain();
+  const table = $('#table'); table.innerHTML = '';
+  table.append(sideNode(ai));
+  const mid = el('div', { class: 'mid', id: 'battlefields' });
+  g.battlefields.forEach(bf => mid.append(bfNode(bf)));
+  table.append(mid);
+  table.append(sideNode(me));
 
-  // battlefields
-  const bfs = $('#battlefields'); bfs.innerHTML = '';
-  for (const bf of g.battlefields) {
-    const cls = `zone bf ${bf.controller !== null ? 'controlled-' + (bf.controller === g.human ? 0 : 1) : ''} ${bf.contested_by !== null ? 'contested' : ''}`;
-    const art = bf.image
-      ? rotImg(bf.image, 110, 79, 'bfart')
-      : el('div', { class: 'bfart noart' }, '⚑');
-    const z = el('div', { class: cls, 'data-bf': bf.id },
-      el('div', { class: 'bfhead', 'data-card': bf.card_id, 'data-img': bf.image || '', 'data-landscape': '1', onclick: () => showCard(bf.card_id) },
-        art,
-        el('div', {},
-          el('h3', {}, bf.name, bf.controller !== null ? ` — ${g.players[bf.controller].name}` : '', bf.facedown ? ' 🂠' : ''),
-          el('div', { class: 'bftext' }, bf.text || ''))),
-      el('div', { class: 'units' }));
-    const units = z.querySelector('.units');
-    g.board.filter(o => o.location === bf.id && !o.attached_to && o.type !== 'rune').forEach(u => units.append(unitNode(u)));
-    if (state.moveMode && state.selected.size) {
-      z.append(el('button', { class: 'drop primary', onclick: () => sendMove(bf.id) }, 'Move here'));
-    }
-    bfs.append(z);
-  }
-  if (state.moveMode && state.selected.size) {
-    $('#my-base').append(el('button', { class: 'drop', style: 'float:right', onclick: () => sendMove('base') }, 'Move to base'));
-  }
   $('#sel-name').textContent = [...state.selected].map(id => (g.board.find(o => o.id === id) || {}).name).filter(Boolean).join(', ') || 'nothing';
   $('#fix-hand').placeholder = me.hand_size; $('#fix-deck').placeholder = me.deck_size;
 }
@@ -168,7 +252,9 @@ function renderLog() {
   for (const e of g.events) {
     if (e.n < state.lastEvent) continue;
     const kind = (e.kind || '').replace(/[^a-z_]/g, '');
-    log.append(el('div', { class: kind }, e.text));
+    const row = el('div', { class: kind }, voice.firstPerson(e.text, g, { you_only: true }));
+    if (e.card_id) { row.dataset.card = e.card_id; row.dataset.img = e.card_image || ''; row.classList.add('hascard'); }
+    log.append(row);
     state.lastEvent = e.n + 1;
   }
   log.scrollTop = log.scrollHeight;
@@ -1020,7 +1106,8 @@ const voice = {
       .replace(/\[([A-Za-z\- ]+)\]/g, '$1')
       .replace(/\bYou (draws|plays|moves|hides|channels|scores|gains|holds|takes|attacks|conquers|wins|passes|discards|has|is|loses|puts|deals|equips|controls|ends|pays|exhausts|readies|chooses|keeps)\b/g,
         (m, v) => 'You ' + ({ has: 'have', is: 'are' }[v] || v.replace(/s$/, '')))
-      .replace(/(\d+)\/(\d+)/g, '$1 of $2');
+      .replace(/(\d+)\/(\d+)/g, '$1 of $2')
+      .replace(/(\d+) (\w+)\(s\)/g, (m, n, w) => `${n} ${w}${n === '1' ? '' : 's'}`);
   },
 
   _beginSpeaking(len) {
@@ -1198,25 +1285,73 @@ const voice = {
     try { this._onState(st); } catch (e) { console.error('voice narration failed', e); }
   },
 
+  // The log says "Garen (AI) plays One-Two Punch." The opponent says "I play One-Two
+  // Punch." Rewrites a log line so the AI speaks as the other player at the table.
+  firstPerson(text, st, opts = {}) {
+    // Names are matched whole ("Jinx (AI)", not the "Jinx" inside a card name).
+    const ai = st.players[st.ai].name;
+    const me = st.players[st.human].name;
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const whole = (name, tail = '') => new RegExp(`(^|[^A-Za-z0-9])${esc(name)}${tail}(?=$|[^A-Za-z0-9])`, 'g');
+    const conj = (subj, v) => {
+      // third person -> first/second person for the verb right after the name
+      const irregular = subj === 'I' ? { has: 'have', is: 'am', does: 'do', goes: 'go', was: 'was' } : { has: 'have', is: 'are', does: 'do', goes: 'go', was: 'were' };
+      if (irregular[v]) return irregular[v];
+      if (/ies$/.test(v)) return v.replace(/ies$/, 'y');
+      if (/(ss|sh|ch|x|z|o)es$/.test(v)) return v.replace(/es$/, '');
+      if (/[^s]s$/.test(v)) return v.replace(/s$/, '');
+      return v;
+    };
+    let t = text;
+    if (!opts.you_only) {
+      t = t.replace(whole(ai, "'s"), (m, pre) => pre + (pre === '' ? 'My' : 'my'));
+      t = t.replace(new RegExp(`^${esc(ai)} (\\w+)`), (m, v) => 'I ' + conj('I', v));
+      t = t.replace(whole(ai), (m, pre) => pre + 'me');
+    }
+    t = t.replace(whole(me, "'s"), (m, pre) => pre + (pre === '' ? 'Your' : 'your'));
+    t = t.replace(new RegExp(`^${esc(me)} (\\w+)`), (m, v) => 'You ' + conj('you', v));
+    if (opts.you_only) return t.replace(new RegExp(`^--- Turn (\\d+): You \\w+ ---$`), '--- Turn $1: You ---');
+    t = t.replace(whole(me), (m, pre) => pre + 'you');
+    t = t.replace(/\s*\(AI\)/g, '');
+    t = t.replace(/^--- Turn \d+: me ---$/, 'My turn.').replace(/^--- Turn \d+: you ---$/i, 'Your turn.');
+    return t;
+  },
+
+  // Card text read out after "I play X": no reminder text, not too long.
+  cardLine(e) {
+    if (!e.card_text) return '';
+    const t = e.card_text.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+    return t ? ' ' + t.slice(0, 220) : '';
+  },
+
   _onState(st) {
     if (!st) return;
     const bits = [];
     if (this.narrateOn) {
-      const interesting = new Set(['play', 'move', 'combat_damage', 'combat_result', 'control', 'points', 'kill', 'showdown', 'win', 'burnout', 'ability', 'attach', 'recall', 'counter']);
+      const interesting = new Set(['turn', 'play', 'move', 'combat_damage', 'combat_result', 'control', 'points', 'kill', 'showdown', 'win', 'burnout', 'ability', 'attach', 'equip', 'recall', 'counter', 'hide', 'channel', 'draw']);
       for (const e of st.events) {
         if (e.n < this.spokenEvent) continue;
-        if (interesting.has(e.kind) && e.player !== st.human) bits.push(e.text);
+        if (!interesting.has(e.kind)) continue;
+        if (e.kind === 'turn') { if (e.player !== st.human) bits.push('My turn.'); continue; }
+        if (e.player === st.human && !['combat_result', 'control', 'points', 'win'].includes(e.kind)) continue;
+        let line = this.firstPerson(e.text, st);
+        if (e.kind === 'play' && e.player !== st.human) line = line.replace(/\.$/, '') + ':' + this.cardLine(e);
+        bits.push(line);
       }
     }
     this.spokenEvent = st.events.length ? st.events[st.events.length - 1].n + 1 : this.spokenEvent;
     const p = st.pending;
-    if (st.winner !== null) bits.push(st.winner === st.human ? 'You win!' : 'The AI wins.');
+    if (st.winner !== null) bits.push(st.winner === st.human ? 'You win! Well played.' : 'That is the game: I win this one.');
     else if (p && p.player === st.human && p.kind !== 'main_action') {
-      let q = p.text;
+      let q = this.firstPerson(p.text, st);
       if (p.kind === 'choose' || p.kind === 'choose_battlefield') {
-        q += ' Options: ' + p.options.slice(0, 8).map(o => (o.name || o.id) + (o.controller === undefined ? '' : (o.controller === st.human ? ' (yours)' : ' (enemy)'))).join(', ') + '.';
-      } else if (p.kind === 'reaction' || p.kind === 'showdown') q += ' Say pass, or play a card.';
-      else if (p.kind === 'yes_no') q += ' Yes or no?';
+        q += ' Options: ' + p.options.slice(0, 8).map(o => (o.name || o.id) + (o.controller === undefined ? '' : (o.controller === st.human ? ' (yours)' : ' (mine)'))).join(', ') + '.';
+      } else if (p.kind === 'reaction' || p.kind === 'showdown') {
+        const top = st.chain[st.chain.length - 1];
+        q = top && top.controller !== st.human && top.source
+          ? `${top.source.name} is on the chain. Any response, or pass?`
+          : q.replace(/React\?$/, 'Do you respond?') + ' Say pass, or play a card.';
+      } else if (p.kind === 'yes_no') q += ' Yes or no?';
       else if (p.kind === 'assign_damage') q += ' ' + p.options.map(o => `${o.name} needs ${o.needed}`).join(', ') + '.';
       bits.push(q);
     } else if (p && p.player === st.human && p.kind === 'main_action' && bits.length) {

@@ -121,6 +121,28 @@ asked before anything is applied. With **Narrate the AI's turn** on, the page
 reads out what the AI did and the question it is asking you, so a whole game
 can be played without looking at the screen.
 
+### The table and the chain
+
+The game screen is drawn like a table: the AI's side on top (score, deck,
+trash and hand piles, legend, champion zone, runes, its units), the
+battlefields in the middle as landscape cards with each side's units placed
+above and below them, and your side at the bottom. Every object is its card
+image with overlays for might, damage, buffs, stun and exhaustion (turned
+sideways); gear attached to a unit peeks out behind it. Hover (or press and
+hold on a phone) anything to see the full card. Whenever something is waiting
+to resolve, the **chain** panel above the table shows each item as its card
+with its text, newest on top, so when the AI plays One-Two Punch you can read
+what it does before you respond; the same panel keeps the last few cards
+played by either side. Log lines that mention a card show it on hover too.
+
+### The opponent speaks for itself
+
+Narration is in the first person, as the other player at the table: "My turn.
+I play One-Two Punch: deal 2 damage to a unit. Any response, or pass?",
+"I move Garen to the Grove", "I take control of Targon's Peak", "You win,
+well played." The rewrite happens in the browser (`voice.firstPerson`) from
+the engine's neutral log lines, so the log itself still names both players.
+
 ### The voice log
 
 Every command, spoken or typed, is appended to `var/voice_log.jsonl`

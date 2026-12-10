@@ -140,12 +140,12 @@
 
   <div id="scoreboard" class="row"></div>
 
-  <div class="board">
-    <!-- battlefields and bases are rendered by app.js -->
-    <div id="ai-base" class="zone base"><h3>AI base</h3><div class="units"></div></div>
-    <div id="battlefields" class="bfs"></div>
-    <div id="my-base" class="zone base mine"><h3>Your base</h3><div class="units"></div></div>
-  </div>
+  <!-- The chain ("stack"): cards played and waiting to resolve, plus recently played cards. -->
+  <div id="chain" class="chain" hidden></div>
+
+  <!-- The table: the AI's side on top, the battlefields in the middle, your side at the
+       bottom. Everything is drawn as its card by app.js (sideNode / bfNode / cardNode). -->
+  <div id="table" class="table"></div>
 
   <div class="cols">
     <div class="card-box" id="prompt-panel">
