@@ -61,12 +61,14 @@ def validate_deck(deck: DeckList, db: CardDatabase, strict: bool = True) -> list
     identity = domain_identity(legend)
     if not (set(legend.tags) & set(champ.tags)):
         problems.append("chosen champion must share a champion tag with the legend (CR 103.3.a.2)")
-    total = deck.main_count()
+    total = deck.main_count() + 1          # + the chosen champion, which CR 103.3 counts in the 40
     if total < 40:
-        problems.append(f"main deck has {total} cards, needs at least 40 (CR 103.3)")
+        problems.append(f"main deck has {total} cards including the chosen champion, needs at least 40 (CR 103.3)")
     signatures = 0
     for cid, n in deck.main.items():
         c = db.get(cid)
+        if cid == deck.champion_id:
+            n += 1                          # the champion-zone copy counts toward the 3-copy limit (CR 103.3.b.1)
         if n > 3 or (c.has_keyword("unique") and n > 1):
             problems.append(f"too many copies of {c.name}")
         if not card_allowed(c, identity):

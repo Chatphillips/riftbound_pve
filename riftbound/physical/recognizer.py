@@ -55,8 +55,8 @@ class Recognizer:
         text = (text or "").strip()
         if not text:
             return []
-        # 1. exact id / exact name
-        c = self.db.get(text.upper()) or self.db.find_by_name(text)
+        # 1. exact id / exact name / "Lee Sin - Centered (OGN-151)" (the id wins)
+        c = self.db.resolve(text)
         if c is not None:
             return [Match(c, 100, "exact")]
         # 2. collector number

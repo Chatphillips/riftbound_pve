@@ -41,3 +41,27 @@ def test_api_roundtrip(db, tmp_path, monkeypatch):
     assert m[0]["card"]["name"] == "Cinder Brawler"
     st = c.post(f"/api/games/{st['id']}/manual", json={"action": "draw", "amount": 2}).json()
     assert st["players"][0]["hand_size"] == 7
+
+
+def test_riftboundgg_export_format(db):
+    """The riftbound.gg export: '<count> <name> (<id>)' lines, no labels, champion inside the 40."""
+    from pathlib import Path
+    from riftbound.engine.decks import validate_deck
+    text = (Path(__file__).parent / "leesin_riftboundgg.txt").read_text()
+    deck, problems = parse_deck_text(text, db, "Lee Sin")
+    assert problems == []
+    assert deck.legend_id == "OGN-257"
+    assert deck.champion_id == "OGN-151"            # the Lee Sin listed once
+    assert deck.main_count() == 39                  # 40 listed, one copy in the champion zone
+    assert deck.main["OGN-078"] == 2 and "OGN-151" not in deck.main
+    assert deck.runes == {"OGN-042": 6, "OGN-126": 6}
+    assert deck.battlefield_ids == ["OGN-289", "OGN-282", "OGN-280"]
+    assert validate_deck(deck, db, strict=True) == []
+
+
+def test_resolve_accepts_riftboundgg_style_ids(db):
+    assert db.resolve("(OGN-128)").id == "OGN-128"
+    assert db.resolve("Lee Sin - Centered (OGN-151)").id == "OGN-151"
+    assert db.resolve("ogn-128").id == "OGN-128"
+    assert db.resolve("Lee Sin, Centered").id == "OGN-151"
+    assert db.resolve("not a card at all") is None

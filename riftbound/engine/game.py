@@ -590,7 +590,7 @@ class Game:
         card_id = ans.get("card_id")
         if not card_id:
             raise IllegalAction("no card given")
-        card = self.db.get(card_id) or self.db.find_by_name(card_id)
+        card = self.db.resolve(card_id)
         if card is None:
             raise IllegalAction(f"unknown card {card_id}")
         if p.hand_known:
@@ -949,7 +949,7 @@ class Game:
             if obj not in p.hand or not obj.card.has_keyword("hidden"):
                 raise IllegalAction("that card cannot be hidden")
         else:
-            card = self.db.get(ans.get("card_id", "")) or self.db.find_by_name(ans.get("card_id", ""))
+            card = self.db.resolve(ans.get("card_id", ""))
             if card is None:
                 raise IllegalAction("unknown card")
             if not card.has_keyword("hidden") and not p.honor_mode:

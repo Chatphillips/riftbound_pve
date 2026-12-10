@@ -32,6 +32,9 @@ from .schema import ANY_POWER, Card, CardType, Cost, Domain
 DATA_DIR = Path(os.environ.get("RIFTBOUND_DATA_DIR", Path(__file__).resolve().parents[2] / "data"))
 
 
+_TRAILING_ID_RX = re.compile(r"\(?\b([A-Za-z]{2,4}-[A-Za-z0-9]{1,6})\b\)?\s*$")
+
+
 def _norm_name(name: str) -> str:
     """Names are matched loosely: 'Jinx - Demolitionist' == 'Jinx, Demolitionist'."""
     name = name.lower().replace("’", "'")
@@ -133,6 +136,22 @@ class CardDatabase:
         if not hits:
             return None
         return sorted(hits, key=lambda c: (len(c.id), c.id))[0]
+
+    def resolve(self, text: str) -> Optional[Card]:
+        """Exact lookup by id, by name, or by a riftbound.gg style ``Name (OGN-151)``.
+
+        A trailing card id, with or without parentheses, wins over the name in
+        front of it. No fuzzy matching here; the recognizer does that.
+        """
+        text = (text or "").strip()
+        if not text:
+            return None
+        m = _TRAILING_ID_RX.search(text)
+        if m:
+            c = self.get(m.group(1).upper())
+            if c is not None:
+                return c
+        return self.get(text.upper()) or self.find_by_name(text)
 
     def find_by_number(self, number: str, set_code: str | None = None) -> list[Card]:
         """``'30'`` or ``'030'`` or ``'OGN-030'`` -> matching cards."""

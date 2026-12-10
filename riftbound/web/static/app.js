@@ -655,7 +655,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#deck-demo').onclick = () => { $('#deck-text').value = DEMO_DECK; $('#deck-name').value = 'Ember Legion (demo)'; };
   $('#deck-preview').onclick = async () => {
     const r = await api('/api/decks/preview', 'POST', { text: $('#deck-text').value, name: $('#deck-name').value });
-    showProblems(r.problems, `Looks good: ${r.deck.legend_id} / ${r.deck.champion_id}, ${r.cards.reduce((a, c) => a + c.copies, 0)} main deck cards.`);
+    const n = r.cards.reduce((a, c) => a + c.copies, 0);
+    showProblems(r.problems, `Looks good: legend ${r.deck.legend_id}, chosen champion ${r.deck.champion_id}, ${n + 1} main deck cards (champion included), ${Object.values(r.deck.runes).reduce((a, b) => a + b, 0)} runes, ${r.deck.battlefield_ids.length} battlefields.`);
     localStorage.setItem('riftbound.deckText', $('#deck-text').value);
   };
   $('#deck-save').onclick = async () => {
